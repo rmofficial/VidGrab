@@ -1,0 +1,394 @@
+# VidGrab — All-in-One Video Downloader
+
+**YouTube, Facebook, Instagram সহ ১০০০+ সাইটের ভিডিও — নিজের পছন্দমতো ফাইল ফরম্যাট, কোয়ালিটি ও সাইজ বেছে নিয়ে ডাউনলোড করার অ্যাপ।**
+
+Android অ্যাপ (Kotlin + HTML/CSS/JavaScript) + নিজের কম্পিউটার/সার্ভারে চালানোর Python ব্যাকএন্ড (Starlette + yt-dlp + FFmpeg)।
+
+**সংস্করণ ১.২.০ — POWER & SMOOTH আপগ্রেড:** আরও মসৃণ ও শক্তিশালী অ্যাপ — স্ট্যাটিক অরোরা/গ্লো (প্রতি ফ্রেমে repaint বন্ধ), ফোনে হালকা blur, off-screen history card skip, ইনস্ট্যান্ট টাচ রেসপন্স, ব্যাকগ্রাউন্ডে polling/timer pause (ব্যাটারি ও ডেটা সাশ্রয়), WebView renderer priority ও pre-raster, gzip-compressed JSON API (~৬৫% ছোট), ১২৮-এন্ট্রি analysis ক্যাশ, 10MB HTTP chunk ডাউনলোড এবং v1+v2+v3+v4 সাইনিং। সঙ্গে আগের সব প্রিমিয়াম ফিচার: দ্রুত analysis (সার্ভার ক্যাশ, single-flight dedupe, হালকা manifest fetch), Recent links, Quick picks, লাইভ loading skeleton + Cancel, History ফিল্টার, Downloads স্ট্যাটস, ভিডিও description/লিংক অ্যাকশন ও Download preferences।
+
+> **আইনি ও নৈতিক নোটিশ:** VidGrab শুধু পাবলিকভাবে অ্যাক্সেসযোগ্য (public) কনটেন্ট ডাউনলোডের জন্য। এটি কোনো DRM, পেইড কনটেন্ট, প্রাইভেট অ্যাকাউন্ট বা লগইন-সুরক্ষিত কনটেন্ট বাইপাস করে না। শুধু নিজের ভিডিও বা যেসব ভিডিও ডাউনলোড করার অনুমতি আছে (own content / permitted content) সেগুলোই ডাউনলোড করুন এবং সংশ্লিষ্ট সাইটের Terms of Service ও কপিরাইট আইন মেনে চলুন। দায়ভার ব্যবহারকারীর।
+
+> **Legal notice (English):** VidGrab is for downloading publicly accessible videos that you own or have permission to save. It does not bypass DRM, paywalls, private accounts, or access controls. Respect copyright and each platform's Terms of Service.
+
+---
+
+## ফিচার (Features)
+
+- **বিশাল সাইট সাপোর্ট:** YouTube, Facebook, Instagram, TikTok, X (Twitter), Vimeo, Dailymotion, Reddit, Pinterest, Snapchat, LinkedIn, Twitch — এবং yt-dlp যেসব সাইট সাপোর্ট করে (১০০০+ extractor)।
+- **ফরম্যাট ম্যানুয়ালি সিলেক্ট:** ভিডিওর জন্য **MP4 / WEBM / MKV**, অডিওর জন্য **M4A / MP3** (সোর্স ও সার্ভারের FFmpeg অনুযায়ী যেগুলো পাওয়া যায়)।
+- **কোয়ালিটি ও ফাইল সাইজ ম্যানুয়ালি সিলেক্ট:** 144p থেকে 4K/60fps পর্যন্ত অপশন, প্রতিটির পাশে আনুমানিক/নির্দিষ্ট সাইজ, কোডেক, FPS, এবং `Recommended`, `Best quality`, `Merged` (ভিডিও+অডিও জোড়া), `Converted` (FFmpeg কনভার্ট) ব্যাজ।
+- **Analysis প্রিভিউ:** থাম্বনেইল, টাইটেল, আপলোডার, ভিউ, ডিউরেশন, আপলোড তারিখ। প্রিভিউ ৩০ মিনিট বৈধ (কাউন্টডাউন সহ); মেয়াদ শেষ হলে **Refresh formats**।
+- **লাইভ ডাউনলোড ট্র্যাকিং:** সার্ভার ডাউনলোড (স্টেজ, স্পিড, ETA, %) → ডিভাইসে সেভ (Android `DownloadManager`) — আলাদা প্রোগ্রেস বার, কান্সেল বাটন, কানেকশন হারালে অটো-রিট্রাই।
+- **সেভ লোকেশন:** পাবলিক `Downloads/VidGrab/` ফোল্ডার; নোটিফিকেশন সহ সেভ হয়; History থেকে **Open / Share / Remove**।
+- **Share Intent:** YouTube/Facebook/Instagram অ্যাপ থেকে **Share → VidGrab** করলেই লিংক অটো-ডিটেক্ট হয়ে analysis শুরু হয়।
+- **Paste বাটন:** ক্লিপবোর্ড থেকে লিংক নিয়ে সাথে সাথে analysis; লিংক না পেলে বন্ধুত্বপূর্ণ মেসেজ।
+- **দ্রুত analysis (v1.2.0):** একই লিংক ৫ মিনিট পর্যন্ত সার্ভার ক্যাশ থেকে তাৎক্ষণিক (৬–১০ মি.সে.; ফলে `Instant` ব্যাজ ও `Cached · 7 ms` হাইলাইট); একই লিংক একসাথে একাধিকবার এলে single-flight dedupe; YouTube-এ অপ্রয়োজনীয় DASH/HLS manifest skip ও JS-challenge solver ডিফল্টে বন্ধ (opt-in) — প্রথম fetch সাধারণত ~২–৪ সেকেন্ড (আগের ৬–১২ সেকেন্ডের বদলে; নেটওয়ার্ক-নির্ভর)। ক্যাশ থেকে এলেও প্রতিবার নতুন `analysis_id` (৩০ মিনিট বৈধ) পাওয়া যায়, তাই সাথে সাথেই ডাউনলোড করা যায়।
+- **মসৃণ পারফরম্যান্স (v1.2.0):** অরোরা ও CTA গ্লো স্ট্যাটিক (অকারণে প্রতি ফ্রেমে GPU রিপেইন্ট হয় না), ফোন প্রস্থে হালকা backdrop blur, বড় History তালিকায় `content-visibility` দিয়ে অফ-স্ক্রিন কার্ড স্কিপ, কন্ট্রোলে `touch-action: manipulation` (ডাবল-ট্যাপ জুম ডিলে নেই), অ্যাপ ব্যাকগ্রাউন্ডে থাকলে job polling ও টিকার থামে ও ফিরলেই সাথে সাথে রিফ্রেশ হয়, WebView high renderer priority + off-screen pre-raster + overscroll/scrollbar বন্ধ, আর ব্যাকএন্ডে JSON gzip (~৬৫% ছোট), ১২৮-এন্ট্রি ক্যাশ ও 10MB range-chunk ডাউনলোড।
+- **Recent links:** শেষ ৮টি লিংক চিপ আকারে (প্ল্যাটফর্মের রঙিন ডট ও টাইটেল) — এক ট্যাপে আবার analysis; `Clear` বাটন; `localStorage` (`vidgrab.recent.v1`)।
+- **Quick picks:** প্রিভিউর নিচে এক-ট্যাপ পছন্দ — **Best quality**, **Smallest size**, **MP3 audio** (MP3 না থাকলে Audio only/M4A)।
+- **প্রিমিয়াম loading:** shimmer skeleton, স্টেজ-অনুযায়ী মেসেজ, লাইভ elapsed timer ও **Cancel** বাটন।
+- **সমৃদ্ধ result card:** `Instant` ব্যাজ, highlights chips (সর্বোচ্চ রেজোলিউশন, ফরম্যাট সংখ্যা, Audio & MP3, fetch/cache সময়), ভিডিও **description** টগল, এবং **Copy link / Open page / Share** বাটন।
+- **Downloads dashboard:** Active / Saved / Total saved স্ট্যাটস কার্ড এবং History ফিল্টার (**All / Saved / Failed / Cancelled** — প্রতিটির কাউন্ট সহ)।
+- **Download preferences (Settings):** পছন্দের ফরম্যাট (Auto/MP4/WEBM/MKV/M4A/MP3) প্রথমে খুলবে, **Auto-fetch on paste & share** (ডিফল্ট চালু), **Prefer best quality** (ডিফল্ট বন্ধ); সাথে সার্ভার capability chips (FFmpeg, Cache, Parallel, Fast mode, yt-dlp ভার্সন)।
+- **সুন্দর UI/UX:** ডার্ক-ফার্স্ট ডিজাইন + Light/System থিম, edge-to-edge সিস্টেম বার, Material-যেমন কাস্টম কম্পোনেন্ট, স্মুথ অ্যানিমেশন, ফ্রেন্ডলি বাংলা-বান্ধব ইংরেজি এরর মেসেজ (সার্ভার URL, API key, DRM, bot-check ইত্যাদির জন্য আলাদা গাইডেন্স)। v1.2.0-এ PRO ব্যাজ, গ্লাস/অরোরা ইফেক্ট, গ্রেডিয়েন্ট গ্লো ও মাইক্রো-অ্যানিমেশন যুক্ত হয়েছে।
+- **Settings:** Server URL (কুইক চিপ: ফোনে `127.0.0.1`, emulator `10.0.2.2`, Wi-Fi/LAN IP), API key (ঐচ্ছিক), **Test connection** (FFmpeg/Node/yt-dlp ভার্সন, cache ও fast mode দেখায়), API docs খোলা, Downloads ফোল্ডার/অ্যাপ সেটিংস খোলা, Download preferences, Reset।
+- **নিরাপদ ব্যাকএন্ড:** অ্যাপ শুধু URL ও `{analysis_id, option_id}` পাঠায় — আসল yt-dlp selector সার্ভারেই ম্যাপ হয় ও ক্লায়েন্টে কখনো প্রকাশ পায় না; প্রাইভেট/লোকাল URL (SSRF) ব্লক; ফাইলনেম স্যানিটাইজ; ঐচ্ছিক API key; TTL অনুযায়ী অটো-ক্লিনআপ।
+
+---
+
+## আর্কিটেকচার (Architecture)
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Android App  (Kotlin + WebView)                            │
+│  MainActivity.kt  ──JavascriptInterface──▶  VidGrabNative   │
+│  assets/www/  index.html · css/styles.css · js/app.js       │
+└───────────────┬─────────────────────────────┬───────────────┘
+                │ JSON over HTTP(S)           │ DownloadManager
+                │ (X-API-Key optional)        │ (native save)
+                ▼                             ▼
+┌─────────────────────────────────┐   ┌────────────────────────┐
+│  Python Backend (Starlette)     │   │  Downloads/VidGrab/    │
+│  /analyze → format/quality/size │   │  (public device storage)│
+│  /download → background job     │   └────────────────────────┘
+│  yt-dlp  +  FFmpeg (optional)   │
+└─────────────────────────────────┘
+```
+
+**ডাউনলোড ফ্লো:**
+1. ইউজার লিংক দেয় → অ্যাপ `POST /api/v1/analyze` কল করে → ব্যাকএন্ড আগে ৫ মিনিটের URL ক্যাশ দেখে; না মিললে yt-dlp দিয়ে ফরম্যাট/কোয়ালিটি/সাইজ অপশন বের করে ক্যাশে রাখে এবং প্রতিবার নতুন `analysis_id` সহ রিটার্ন করে (৩০ মিনিট TTL)। একই URL একসাথে এলে একটিই extraction চলে, বাকিরা তার ফলাফল পায়।
+2. ইউজার ফরম্যাট ট্যাব (MP4/WEBM/MKV/M4A/MP3) ও কোয়ালিটি/সাইজ অপশন বেছে **Download** চাপে → অ্যাপ শুধু `{analysis_id, option_id}` পাঠায়।
+3. ব্যাকএন্ড অপশনটি যাচাই করে ব্যাকগ্রাউন্ড জব শুরু করে (concurrency limit সহ) এবং `job_id` দেয়। অ্যাপ প্রতি ~০.৮ সেকেন্ডে জব স্ট্যাটাস পোল করে (স্টেজ, %, স্পিড, ETA)।
+4. জব `ready` হলে ব্যাকএন্ড ফাইলটি `/api/v1/jobs/{id}/file`-এ পরিবেশন করে; অ্যাপ Kotlin bridge দিয়ে `DownloadManager`-এ ফাইলটি `Downloads/VidGrab/`-এ সেভ করে এবং সেভ প্রোগ্রেস পোল করে।
+5. সেভ সফল হলে ইতিহাসে যোগ হয়, ব্যাকএন্ড জব ও টেম্পোরারি ফাইল `DELETE` করা হয়। জব TTL শেষে অটো-ক্লিনআপও হয়।
+6. অ্যাপ বন্ধ করে খুললেও চলমান জব/সেভ অবস্থা `localStorage` থেকে রিজিউম হয়।
+
+**নিরাপত্তা:** analyze-এ শুধু URL গ্রহণ করা হয় (প্রাইভেট/লোকাল হোস্ট DNS রিজলভ করে ব্লক); download-এ ক্লায়েন্টের দেওয়া `option_id` শুধুই সার্ভার-সাইড স্টোরে থাকা বৈধ `OptionSpec`-এর সাথে ম্যাচ করানো হয় — ক্লায়েন্ট থেকে yt-dlp ফরম্যাট স্ট্রিং/শেল কমান্ড কখনো গ্রহণ করা হয় না। ফাইলনেম স্যানিটাইজ করা হয়; `X-API-Key` সেট থাকলে প্রাইভেট রুটগুলো সুরক্ষিত হয়।
+
+---
+
+## ফোল্ডার স্ট্রাকচার
+
+```
+VidGrab/
+├── VidGrab-1.2.0-release.apk        # সাইন করা রিলিজ APK (v1.2.0 POWER & SMOOTH)
+├── VidGrab-1.2.0-release.apk.idsig  # v4 সিগনেচার (ঐচ্ছিক, adb incremental install-এর জন্য)
+├── README.md
+├── .gitignore
+├── backend/
+│   ├── app/
+│   │   ├── __main__.py              # python -m app (uvicorn চালু করে)
+│   │   ├── main.py                  # Starlette রুট, auth, health, sites, /docs
+│   │   ├── analyzer.py              # yt-dlp analysis + URL ক্যাশ/single-flight + TTL স্টোর
+│   │   ├── formats.py               # ফরম্যাট গ্রুপিং, OptionSpec, সাইজ/কোয়ালিটি
+│   │   ├── jobs.py                  # ডাউনলোড জব ম্যানেজার, প্রোগ্রেস, ক্যান্সেল
+│   │   ├── security.py              # URL যাচাই, SSRF ব্লক, ফাইলনেম স্যানিটাইজ
+│   │   ├── formatting.py            # bytes/time/text ফরম্যাটিং
+│   │   ├── errors.py                # টাইপড error code ও HTTP ম্যাপিং
+│   │   └── config.py                # env ভিত্তিক সেটিংস, opt-in JS runtime, cache/extractor args
+│   ├── tests/                       # 98টি pytest টেস্ট (cache/single-flight সহ)
+│   ├── requirements.txt
+│   ├── requirements-dev.txt
+│   ├── .env.example
+│   ├── start.sh                     # সহজ লঞ্চার (.env লোড করে, venv বেছে নেয়)
+│   ├── Dockerfile / .dockerignore
+└── android/
+    ├── app/src/main/java/com/vidgrab/app/MainActivity.kt   # WebView + bridge + DownloadManager
+    ├── app/src/main/assets/www/
+    │   ├── index.html               # অ্যাপ শেল, SVG আইকন, ৩টি ভিউ
+    │   ├── css/styles.css           # ডার্ক/লাইট থিম, সব কম্পোনেন্ট
+    │   └── js/app.js                # সম্পূর্ণ অ্যাপ লজিক (vanilla JS)
+    ├── app/src/main/AndroidManifest.xml
+    ├── app/src/main/res/            # আইকন, স্প্ল্যাশ, থিম, নেটওয়ার্ক সিকিউরিটি
+    ├── app/build.gradle.kts
+    ├── keystore/vidgrab-release.jks # ডেভেলপমেন্ট সাইনিং কী (নিচের নোট দেখুন)
+    └── keystore.properties
+```
+
+---
+
+## দ্রুত শুরু (Quick Start)
+
+### ১) ব্যাকএন্ড চালু করুন
+
+**Termux / Linux / macOS:**
+
+```bash
+cd VidGrab/backend
+
+# একবারই: ভার্চুয়াল এনভায়রনমেন্ট ও ডিপেন্ডেন্সি
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# FFmpeg (আবশ্যক, HD merge/MP3/MKV-র জন্য); Node.js ঐচ্ছিক — শুধু VIDGRAB_JS_RUNTIMES চালু করলে দরকার
+pkg install ffmpeg nodejs
+
+# (Debian/Ubuntu হলে) sudo apt install ffmpeg nodejs python3-venv
+
+# ঐচ্ছিক কনফিগ
+cp .env.example .env
+
+# চালু করুন
+bash start.sh
+```
+
+- **Termux-এ `./start.sh` চালালে `bad interpreter: /usr/bin/env` এরর এলে** `bash start.sh` ব্যবহার করুন (উপরের কমান্ডে সেভাবেই দেওয়া আছে)। সাধারণ Linux/macOS-এ `./start.sh`-ও কাজ করে।
+- ব্যাকএন্ড ডিফল্টে `0.0.0.0:8000`-এ শোনে (ফোন থেকে LAN-এর মাধ্যমে সংযোগ করার জন্য `0.0.0.0` দরকার)।
+- যাচাই: `curl http://127.0.0.1:8000/api/v1/health` → `{"status":"ok", ...}`
+- API ডকুমেন্টেশন: `http://127.0.0.1:8000/docs`
+- `bash start.sh`-এর বদলে সরাসরি: `.venv/bin/python -m app` (`VIDGRAB_HOST`, `VIDGRAB_PORT` env দিয়ে বদলানো যায়)।
+
+**Docker:**
+
+```bash
+docker build -t vidgrab-backend ./backend
+docker run --rm -p 8000:8000 -v vidgrab-data:/data vidgrab-backend
+```
+
+**FFmpeg ছাড়াও কাজ করে (Degraded mode):** FFmpeg ইনস্টল না থাকলে ব্যাকএন্ড তবু চলে, কিন্তু merged HD ভিডিও (ভিডিও+অডিও জোড়া), MKV কনভার্শন ও MP3 বন্ধ থাকে; সিঙ্গেল-ফাইল ভিডিও ও M4A অডিও কাজ করে। অ্যাপের হেলথ পিল তখন `Degraded` দেখায় ও প্রিভিউ কার্ডে নোট দেয়।
+
+**Termux-এ FFmpeg `libssl.so.4` এরর হলে:** কিছু Termux বিল্ডে `ffmpeg` চালু হতে `libssl.so.4` লাগে যা মিলে না। সমাধান:
+- `pkg install openssl` / `pkg upgrade ffmpeg openssl` করে দেখুন, অথবা
+- যেখানে মিলে যাওয়া `libssl.so.4` / `libcrypto.so.4` আছে সেই ডিরেক্টরি `VIDGRAB_EXTRA_LIB_DIR`-এ দিন:
+
+```bash
+VIDGRAB_EXTRA_LIB_DIR=/path/to/openssl/lib bash start.sh
+# অথবা: LD_LIBRARY_PATH=/path/to/openssl/lib .venv/bin/python -m app
+```
+
+**গুরুত্বপূর্ণ env ভ্যারিয়েবল** (বিস্তারিত `.env.example`-এ):
+
+| ভ্যারিয়েবল | ডিফল্ট | কাজ |
+|---|---|---|
+| `VIDGRAB_HOST` | `0.0.0.0` | কোন ইন্টারফেসে শুনবে (`127.0.0.1` দিলে শুধু লোকাল) |
+| `VIDGRAB_PORT` / `PORT` | `8000` | পোর্ট |
+| `VIDGRAB_API_KEY` | খালি | সেট করলে অ্যাপের Settings-এ একই key দিতে হবে (`X-API-Key` হেডার) |
+| `VIDGRAB_DATA_DIR` | `./data` | টেম্পোরারি জব ফাইল ডিরেক্টরি |
+| `VIDGRAB_ANALYSIS_TTL_SECONDS` | `1800` | প্রিভিউ/analysis কতক্ষণ বৈধ |
+| `VIDGRAB_ANALYSIS_CACHE_SECONDS` | `300` | একই URL-এর repeat analysis ক্যাশ (সেকেন্ড, সর্বোচ্চ 3600; `0` = বন্ধ)। ক্যাশ থেকেও নতুন `analysis_id` ও ৩০ মিনিট TTL পাওয়া যায় |
+| `VIDGRAB_JOB_TTL_SECONDS` | `3600` | জব ও ফাইল কতক্ষণ থাকবে |
+| `VIDGRAB_MAX_CONCURRENT_DOWNLOADS` | `2` | একসাথে সর্বোচ্চ কত ডাউনলোড |
+| `YTDLP_COOKIES_FILE` | খালি | Netscape `cookies.txt` — age-restricted/bot-check ভিডিওর জন্য *নিজের* লগইন কুকি |
+| `VIDGRAB_PROXY` | খালি | আউটবাউন্ড প্রক্সি (যেমন `http://127.0.0.1:8080`) |
+| `VIDGRAB_FFMPEG_LOCATION` | PATH | `ffmpeg`/`ffprobe` এর পাথ/ডিরেক্টরি |
+| `VIDGRAB_JS_RUNTIMES` | খালি (বন্ধ) | দ্রুত fetch-এর জন্য JS challenge solver ডিফল্টে বন্ধ। দরকার হলে `node`, `deno`, `quickjs`, `bun`, কমা-লিস্ট বা `auto` দিন (প্রতিটি YouTube লিংকে কয়েক সেকেন্ড বাড়ে; `yt-dlp-ejs` রিকোয়ারমেন্টে ইনস্টল হয়) |
+| `VIDGRAB_CORS_ORIGINS` | `*` | অনুমোদিত CORS origin (কমা দিয়ে আলাদা) |
+
+### ২) Android অ্যাপ ইনস্টল ও কানেক্ট করুন
+
+**সরাসরি ইনস্টল:** `VidGrab-1.2.0-release.apk` ফোনে কপি করে ইনস্টল করুন (Unknown sources allow করতে হবে), অথবা:
+
+```bash
+adb install VidGrab-1.2.0-release.apk
+```
+
+> পুরোনো v1.0.0 ইনস্টল থাকলে সরাসরি আপডেট হবে (একই package ও keystore, versionCode 3)। `SHA-256`: `1bd473aba31ff2ad1e264328a0088fcf546a38898c9553be33d65d35150127c5`।
+
+**সার্ভার URL সেট করুন (অ্যাপের Settings ট্যাব):**
+
+- **একই ফোনে Termux ব্যাকএন্ড (v1.2.0-এর ডিফল্ট):** বিল্ট-ইন ডিফল্ট `http://127.0.0.1:8000` — কিছু সেট করতে হবে না; ব্যাকএন্ড `bash start.sh` দিয়ে চালু থাকলেই অ্যাপ কানেক্ট করবে।
+- **Android Emulator / কম্পিউটারে ব্যাকএন্ড:** Settings → Server URL-এ `http://10.0.2.2:8000` দিন (কুইক চিপ/ডিফল্ট হিসেবেও আছে; emulator-এ এটি কম্পিউটারের `localhost`-এর alias)।
+- **রিয়েল ফোন (Wi-Fi-তে কম্পিউটার সার্ভার):** ফোন ও কম্পিউটার একই Wi-Fi-তে থাকতে হবে। কম্পিউটারের LAN IP বের করুন (`ip addr`, `ifconfig`, বা Windows-এ `ipconfig` — যেমন `192.168.1.20`)। অ্যাপে **Settings → Server URL**-এ `http://192.168.1.20:8000` লিখুন (বা কুইক চিপ ব্যবহার করুন) → **Test connection** → **Save settings**। ব্যাকএন্ড অবশ্যই `0.0.0.0`-এ চলতে হবে (ডিফল্ট)। ফোনের ফায়ারওয়াল/রাউটার AP-isolation থাকলে সেটিও খেয়াল করুন।
+- **API key:** ব্যাকএন্ডে `VIDGRAB_API_KEY` সেট থাকলে Settings → API key ফিল্ডে একই মান দিন।
+- **ইন্টারনেটে ব্যবহার:** স্থানীয় নেটওয়ার্কে অ্যাপ cleartext HTTP সাপোর্ট করে; পাবলিক ইন্টারনেটে ব্যবহার করলে HTTPS (Caddy/Nginx রিভার্স প্রক্সি) ব্যবহার করুন এবং HTTPS URL দিন।
+- **বিল্ট-ইন ডিফল্ট URL বদলে APK বানাতে:** `./gradlew assembleRelease -Pvidgrab.backendUrl=https://your-server.example.com` (v1.2.0-এর ডিফল্ট `http://127.0.0.1:8000`; PC/emulator-এর জন্য `-Pvidgrab.backendUrl=http://10.0.2.2:8000` বা LAN IP দিন)
+
+### ৩) কীভাবে ব্যবহার করবেন
+
+1. **Home** ট্যাবে ভিডিও লিংক পেস্ট করুন, অথবা অন্য অ্যাপ থেকে **Share → VidGrab** করুন, অথবা **Paste** বাটনে চাপুন — লিংক পাওয়া গেলে analysis অটো শুরু হবে। (**Fetch formats** / Enter কীও কাজ করে।) Settings-এ **Auto-fetch on paste & share** বন্ধ করলে লিংক শুধু ইনপুটে বসবে, আপনি চাইলে **Fetch formats** চাপবেন। আগের লিংক **Recent links** চিপ থেকে এক ট্যাপে আবার খুলুন।
+2. প্রিভিউ কার্ডে ভিডিওর তথ্য দেখুন — `Instant` ব্যাজ মানে সার্ভার ক্যাশ থেকে এসেছে (elapsed ms সহ); **Show description** চেপে বিবরণ দেখুন; **Copy link / Open page / Share** বাটন ব্যবহার করুন। **প্রিভিউ ৩০ মিনিট বৈধ**; মেয়াদ শেষ হলে বাটন **Refresh formats** হয়ে যাবে।
+3. **ফরম্যাট ট্যাব** থেকে বাছুন: `MP4`, `WEBM`, `MKV` (ভিডিও) বা `M4A`, `MP3` (অডিও) — সোর্স ভিডিও অনুযায়ী যেগুলো সম্ভব। তাড়াহুড়ো হলে **Quick picks** (`Best quality` / `Smallest size` / `MP3 audio`) এক ট্যাপেই বেছে নিন। Settings → **Preferred format** দিয়ে পছন্দের ট্যাব আগে খোলাতে পারেন।
+4. **কোয়ালিটি/সাইজ অপশন** থেকে পছন্দ করুন। প্রতিটিতে থাকে রেজোলিউশন/কোয়ালিটি, সাইজ (আনুমানিক হলে `~` ও `estimated` লেবেল), কোডেক, FPS:
+   - `Recommended` — সাধারণ ব্যবহারের জন্য সেরা ব্যালান্স;
+   - `Best quality` — সবচেয়ে ভালো কোয়ালিটি;
+   - `Merged` — ভিডিও+অডিও FFmpeg দিয়ে জোড়া হয়েছে (HD এর জন্য সাধারণত এটাই দরকার);
+   - `Converted` — FFmpeg কনভার্শন (যেমন MP3/MKV/M4A)।
+   - আনুমানিক সাইজ আসল ফাইলের চেয়ে কিছুটা কম/বেশি হতে পারে।
+5. **Download** চাপুন → অ্যাপ **Downloads** ট্যাবে চলে যাবে এবং ধাপে ধাপে দেখাবে: সার্ভারে ডাউনলোড (স্পিড, ETA, %) → প্রসেসিং (merge/convert) → ডিভাইসে সেভ (`Saving to device…`) → **Saved to Downloads/VidGrab**।
+6. **Downloads** ট্যাবে:
+   - চলমান ডাউনলোডের `✕` চেপে **Cancel** (সার্ভারে চললে partial ফাইল মুছে যায়; ডিভাইসে সেভের সময় DownloadManager ডাউনলোড থামিয়ে partial ফাইল মুছে ফেলে)।
+   - উপরে **Active / Saved / Total saved** স্ট্যাটস দেখায়।
+   - **History**-তে শেষ ৫০টি ডাউনলোড: Saved → **Open** / **Share**; Failed → কারণ দেখায়; Cancelled। **All / Saved / Failed / Cancelled** ফিল্টার চিপ দিয়ে তালিকা ছাঁটাই করুন। `Clear history` শুধু তালিকা মুছবে, ডিভাইসের ফাইল থাকবে। `Open folder` ডিভাইসের Downloads দেখায়।
+7. **Settings** ট্যাবে: Server URL, API key, Test connection (সার্ভার capability chips সহ), **Download preferences** (Preferred format, Auto-fetch on paste & share, Prefer best quality), ডার্ক/লাইট/সিস্টেম থিম, Downloads ফোল্ডার/App settings খোলা, API docs, Reset settings, অ্যাপ ভার্সন ও সার্ভার স্টেটাস।
+8. **Back বাটন:** খোলা modal বন্ধ → অন্য ট্যাব থেকে Home → চলমান analysis বাতিল → প্রিভিউ রিসেট → অ্যাপ থেকে বেরিয়ে যাওয়া।
+
+---
+
+## Android অ্যাপ নিজে বিল্ড করা (Build from source)
+
+**প্রয়োজন:** JDK 17+, Android SDK (Platform 36, Build-Tools), Gradle Wrapper (`./gradlew` নিজেই ডাউনলোড করবে)।
+
+```bash
+cd VidGrab/android
+
+# (ঐচ্ছিক) SDK লোকেশন: local.properties → sdk.dir=/path/to/android-sdk
+
+./gradlew assembleRelease
+# আউটপুট: app/build/outputs/apk/release/app-release.apk
+```
+
+- বিল্ড-টাইম ডিফল্ট সার্ভার URL: `-Pvidgrab.backendUrl=http://192.168.1.20:8000` (না দিলে v1.2.0-এ `http://127.0.0.1:8000` — একই ফোনের Termux ব্যাকএন্ডের জন্য; emulator/PC-র জন্য `http://10.0.2.2:8000` বা LAN IP দিন)।
+- ডিবাগ বিল্ড: `./gradlew assembleDebug` (package `com.vidgrab.app.debug`, একইসাথে ইনস্টল থাকতে পারে)।
+- অফলাইনে বিল্ড করতে সব ডিপেন্ডেন্সি ক্যাশে থাকলে `./gradlew --offline assembleRelease`।
+- Termux-এর মতো জায়গায় যদি AAPT2 এক্সিকিউশন সমস্যা করে তবে `local.properties`-এ `android.aapt2FromMavenOverride=/path/to/aapt2` দিতে পারেন (এই প্রজেক্টের টেস্ট পরিবেশে এভাবেই বিল্ড হয়েছে)।
+
+**সাইনিং ও keystore নোট:**
+- এই রিলিজ APK-টি প্রজেক্টের ভেতরের ডেভেলপার keystore (`android/keystore/vidgrab-release.jks`, `android/keystore.properties`) দিয়ে সাইন করা (v2 + v3 স্কিম)। শুধু ব্যক্তিগত টেস্টিং/সাইডলোডের জন্য।
+- **কখনোই এই কী বা পাসওয়ার্ড পাবলিক রিপোজিটরিতে বা অন্যের সাথে শেয়ার করবেন না।** `.gitignore`-এ `keystore/`, `keystore.properties`, `*.jks` রাখা আছে।
+- Google Play বা দীর্ঘমেয়াদী ডিস্ট্রিবিউশনের জন্য নিজের নতুন keystore বানান (`keytool -genkeypair ...`), `keystore.properties.example` কপি করে `keystore.properties` বানিয়ে মান বসান, এবং সেই কী নিরাপদে ব্যাকআপ রাখুন।
+- `keystore.properties` না থাকলে release বিল্ড আনসাইনড হবে (ইনস্টল করা যাবে না); তখন `assembleDebug` ব্যবহার করুন বা নিজের কী কনফিগার করুন।
+
+**অ্যাপ পারমিশন:** `INTERNET`; Android 9 (API 28) ও নিচে `WRITE_EXTERNAL_STORAGE` (পারমিশন চাওয়া হয়) — Android 10+ এ কিছু লাগে না। `allowBackup=false`, `usesCleartextTraffic=true` (লোকাল HTTP সার্ভারের জন্য), FileProvider `com.vidgrab.app.files`।
+
+---
+
+## Backend API (সংক্ষেপ)
+
+Base URL: `http://<host>:8000` · সব রেসপন্স JSON · ভুল হলে:
+```json
+{ "error": { "code": "invalid_url", "message": "…" } }
+```
+`VIDGRAB_API_KEY` সেট থাকলে নিচের `*` চিহ্নিত রুটে `X-API-Key: <key>` হেডার লাগবে। Interactive ডকুমেন্টেশন: `GET /docs`।
+
+| Method | Path | কাজ |
+|---|---|---|
+| GET | `/` | সার্ভিস ইনফো ও লিংক |
+| GET | `/docs` | হাতে লেখা API ডকুমেন্টেশন পেজ (পাবলিক) |
+| GET | `/api/v1/health` | হেলথ (পাবলিক): `version`, `status`, `ffmpeg_available`, `node_available`, `deno_available`, `yt_dlp_version`, `analysis_cache_seconds`, `fast_mode`, `js_runtimes_enabled`, TTL, concurrency ইত্যাদি |
+| GET | `/api/v1/sites` | সাপোর্টেড সাইট (পাবলিক): `total_extractors`, `featured[]` |
+| POST | `/api/v1/analyze` | `{ "url": "https://…" }` → ভিডিও ইনফো + নতুন `analysis_id` + `formats[]` (প্রতিটিতে `options[]`), `expires_in_seconds`, `cached`, `elapsed_ms` |
+| POST | `/api/v1/download` | `{ "analysis_id": "…", "option_id": "…" }` → জব স্ন্যাপশট (`job_id`, `status`, …) |
+| GET | `/api/v1/jobs` | সব জবের তালিকা |
+| GET | `/api/v1/jobs/{job_id}` | জব স্ট্যাটাস: `status` (`queued/downloading/processing/ready/failed/cancelled`), `stage`, `progress`, `downloaded_bytes`, `total_bytes`, `speed_bps`, `eta_seconds`, `filename`, `file_size`, `mime_type`, `file_url`, `option`, `error` |
+| GET | `/api/v1/jobs/{job_id}/file` | রেডি ফাইল ডাউনলোড (স্ট্রিম/ফাইল রেসপন্স) |
+| POST | `/api/v1/jobs/{job_id}/cancel` | জব বাতিল (queued হলে সাথে সাথে `cancelled`; চললে `Cancelling…`) |
+| DELETE | `/api/v1/jobs/{job_id}` | জব ও টেম্পোরারি ফাইল মুছে ফেলা (চলমান হলে `409 job_active`) |
+
+**Analyze রেসপন্সের গঠন (সংক্ষেপ):**
+
+```json
+{
+  "analysis_id": "…",
+  "title": "…", "description": "…", "thumbnail": "…", "duration_text": "3:45",
+  "uploader": "…", "platform": "YouTube", "view_count_text": "…",
+  "cached": false, "elapsed_ms": 3480,
+  "formats": [
+    {
+      "id": "mp4", "label": "MP4", "kind": "video", "description": "…",
+      "options": [
+        {
+          "id": "…", "kind": "video", "output_ext": "mp4",
+          "quality": "1080p", "quality_label": "1080p", "resolution_label": "Full HD",
+          "fps": 30, "size_bytes": 25000000, "size_is_estimate": true, "size_text": "~23.8 MB",
+          "codec_text": "H.264 + AAC", "source": "merged",
+          "is_merged": true, "needs_ffmpeg": true,
+          "recommended": true, "best_quality": false
+        }
+      ]
+    }
+  ],
+  "default_format": "mp4", "default_option_id": "…",
+  "expires_in_seconds": 1800
+}
+```
+ক্লায়েন্টে কখনোই yt-dlp-এর `format_id`/selector পাঠানো হয় না; `option.id` শুধু সার্ভারের স্টোরে থাকা বৈধ অপশনের রেফারেন্স।
+
+**ক্যাশ ও গতি:** `URL → ফরম্যাট ক্যাশ` (ডিফল্ট ৩০০ সেকেন্ড, সর্বোচ্চ ১২৮টি এন্ট্রি, LRU) ক্যাশ হিটে `cached: true` ও অতি কম `elapsed_ms` দেয়, কিন্তু প্রতিবার নতুন `analysis_id` তৈরি করে (TTL ১৮০০ সেকেন্ড)। একই URL-এর concurrent অনুরোধ single-flight-এ একটিমাত্র extraction শেয়ার করে। YouTube extraction-এ `skip: [dash, hls, translated_subs]` দেওয়া হয় (ফরম্যাট তালিকায় সরাসরি stream-ই যথেষ্ট) এবং JS challenge solver ডিফল্টে বন্ধ — এতে কয়েকটি অপ্রয়োজনীয় রাউন্ড-ট্রিপ বাঁচে। `VIDGRAB_ANALYSIS_CACHE_SECONDS=0` দিলে ক্যাশ বন্ধ।
+
+**সাধারণ error code:** `unauthorized`, `invalid_json`, `invalid_request`, `invalid_url`, `analysis_expired`, `invalid_option`, `job_not_found`, `job_active`, `job_failed`, `job_cancelled`, `job_not_ready`, `drm_protected`, `bot_check`, `age_restricted`, `login_required`, `live_unsupported`, `geo_restricted`, `unsupported_url`, `video_unavailable`, `playlist_unsupported`, `no_formats`, `extract_failed`, `download_failed`, `timeout`, `network_error`, `format_unavailable`, `ffmpeg_error`, `server_storage_full`, `file_expired`, `server_shutting_down`।
+
+---
+
+## সীমাবদ্ধতা ও সমাধান (Limitations & Troubleshooting)
+
+- **শুধু পাবলিক কনটেন্ট:** DRM-সুরক্ষিত (Netflix/Prime/Spotify ইত্যাদি), পেইড/প্রাইভেট কনটেন্ট, প্রাইভেট অ্যাকাউন্টের ভিডিও সাপোর্টেড নয় — ব্যাকএন্ড `drm_protected` / `login_required` এরর দেয় এবং বাইপাসের কোনো ব্যবস্থা নেই।
+- **Playlist ও Live stream:** সাপোর্টেড নয় (`playlist_unsupported`, `live_unsupported`) — একটি ভিডিও লিংক দিন।
+- **Bot-check / Age-restricted (YouTube):** YouTube মাঝে মাঝে "Sign in to confirm you're not a bot" বা বয়স-নিরোধ দেখায়। নিজের অ্যাকাউন্টের ব্রাউজার থেকে `cookies.txt` (Netscape ফরম্যাট) এক্সপোর্ট করে ব্যাকএন্ডে `YTDLP_COOKIES_FILE=/path/cookies.txt` দিন। কুকি ফাইল কখনো শেয়ার/কমিট করবেন না। কুকি দিলেও শুধু নিজের অ্যাক্সেসযোগ্য কনটেন্টেই ব্যবহার করুন।
+- **YouTube ধীর/কম ফরম্যাট?** v1.2.0-এ গতি বাড়াতে JS challenge solver ডিফল্টে বন্ধ (fast mode; `/api/v1/health`-এ `fast_mode: true`)। কোনো ভিডিওতে দরকার হলে `VIDGRAB_JS_RUNTIMES=node` (বা `deno`, `quickjs`, `bun`, অথবা `auto`) সেট করে ব্যাকএন্ড রিস্টার্ট করুন — `yt-dlp-ejs` রিকোয়ারমেন্টে আগেই আছে; এতে প্রতিটি YouTube লিংকে কয়েক সেকেন্ড বেশি লাগতে পারে। `node_available`/`js_runtimes_enabled` হেলথে দেখা যায়।
+- **কোনো সাইট হঠাৎ কাজ করছে না:** সাইটের স্ট্রাকচার বদলালে yt-dlp আপডেট দরকার — `.venv/bin/pip install -U yt-dlp`। ব্যাকএন্ড আপগ্রেডের পর রিস্টার্ট করুন।
+- **FFmpeg নেই / Degraded:** উপরে দেখুন — HD merged, MKV, MP3 পাবেন না। FFmpeg ইনস্টল করলেই সব ফিচার ফিরে আসে।
+- **ফোন থেকে কানেক্ট হচ্ছে না:** (১) ব্যাকএন্ড `0.0.0.0`-এ চলছে কিনা, (২) একই Wi-Fi কিনা, (৩) IP ঠিক কিনা, (৪) কম্পিউটারের ফায়ারওয়ালে পোর্ট ৮০০০ খোলা কিনা, (৫) Settings → Test connection-এ এরর মেসেজ দেখুন। Emulator-এ `10.0.2.2` ব্যবহার করুন।
+- **সার্ভার URL ভুল / 401:** Settings → Server URL ও API key ঠিক করুন; Test connection চাপুন; প্রিভিউ এরর প্যানেলের **Open settings** বাটনও কাজ করে।
+- **ডাউনলোড মাঝপথে ফেইল করেছে:** কারণ History কার্ডে দেখানো হয় (যেমন স্টোরেজ ফুল, নেটওয়ার্ক, HTTP এরর)। আবার চেষ্টা করুন; বড় ফাইল হলে ফোনে জায়গা আছে কিনা দেখুন। অ্যাপ বন্ধ থাকলেও DownloadManager-এর সেভ চলতে থাকে; অ্যাপ আবার খুললে অবস্থা মিলিয়ে নেওয়া হয়।
+- **প্রিভিউ এক্সপায়ার্ড:** ৩০ মিনিট পর **Refresh formats** চাপুন (বা লিংক আবার analyze করুন)।
+- **অ্যাপে "web preview" দেখাচ্ছে?** আপনি ব্রাউজারে `index.html` খুলেছেন, Android অ্যাপে নয় — সেভ করার জন্য ব্রাউজার ডাউনলোড ফলব্যাক কাজ করে, তবে Open/Share/Downloads ফোল্ডার শুধু অ্যাপে।
+- **ডেটা/প্রাইভেসি:** ইতিহাস, সেটিংস ও চলমান জবের তালিকা শুধু ডিভাইসের `localStorage`-এ থাকে; ব্যাকএন্ড টেম্পোরারি ফাইল TTL শেষে মুছে যায়; API key (সেট থাকলে) ডিভাইসে ও ব্যাকএন্ডে থাকে — শেয়ার করা ডিভাইসে সাবধানে ব্যবহার করুন।
+
+---
+
+## যাচাই ও টেস্ট (Verification & Tests)
+
+এই বিল্ডে যা যাচাই করা হয়েছে:
+
+- **Backend:** `cd backend && .venv/bin/python -m pytest -q` → **98 passed** (API কন্ট্রাক্ট, ফরম্যাট লজিক, URL/SSRF সিকিউরিটি, ফাইলনেম স্যানিটাইজিং, জব লাইফসাইকেল, ক্যান্সেল/ডিলিট, auth, TTL, URL ক্যাশ হিট/ডিসেবল, ক্যাশড প্রিভিউ থেকে ডাউনলোড, single-flight dedupe, JSON gzip ও ফাইল ডাউনলোড uncompressed থাকা)।
+- **Backend রিয়েল E2E (এই পরিবেশে, Termux):** আসল YouTube লিংকে analyze (প্রথম fetch ~৩.৫–৩.৭ সেকেন্ড; আগের ~৬–১১ সেকেন্ডের তুলনায় দ্রুততর, নেটওয়ার্ক-নির্ভর) → একই লিংকে দ্বিতীয় কল ক্যাশ থেকে ~৬–৮ মি.সে. (`cached: true`) → MP4 (সিঙ্গেল ও merged) ও MP3 (192kbps) জব → `/file` ডাউনলোড → `DELETE` ক্লিনআপ সফলভাবে যাচাই করা হয়েছে (v1.1.0 রানে)। v1.2.0-এ লাইভ যাচাই: `/api/v1/health` → version `1.2.0`, `fast_mode: true`, `/api/v1/sites` gzip-এ 1088 → 383 বাইট। (শেষ মুহূর্তে YouTube এই IP-তে অস্থায়ী sign-in/bot check দেখিয়েছে — এটি প্ল্যাটফর্মের দিকের সীমাবদ্ধতা; নিজের অনুমোদিত কনটেন্টের জন্য `YTDLP_COOKIES_FILE` দিন বা কিছুক্ষণ পরে চেষ্টা করুন।)
+- **Frontend লজিক:** jsdom + মক ব্যাকএন্ড/নেটিভ ব্রিজ দিয়ে মোট **২৮০টি চেক** — আগের ২০২টি রিগ্রেশন চেক + v1.2.0-এর ৭৮টি প্রিমিয়াম চেক (recent links, quick picks, cached ব্যাজ/highlights, description toggle, copy/open/share, loading elapsed ও Cancel, history filter/stats, download preferences, server caps) — সব পাস।
+- **APK:** সব সাইনিং স্কিম যাচাইকৃত — **v1 (JAR)** (`--min-sdk-version 21`), **v2**, **v3** এবং **v4** (`.idsig` সহ); `aapt2 dump badging` (package `com.vidgrab.app`, versionCode `3`, versionName `1.2.0`, minSdk 26, targetSdk 36, launchable activity `com.vidgrab.app.MainActivity`), APK-এর ভেতরে `assets/www/{index.html,css/styles.css,js/app.js}` ও `classes.dex`-এ ডিফল্ট `http://127.0.0.1:8000` যাচাই করা হয়েছে। ফাইল: `VidGrab-1.2.0-release.apk` (sha256 `1bd473aba31ff2ad1e264328a0088fcf546a38898c9553be33d65d35150127c5`)।
+
+> **দ্রষ্টব্য:** এই বিল্ড পরিবেশে কোনো ফিজিক্যাল Android ডিভাইস বা এমুলেটর উপলব্ধ ছিল না, তাই অ্যাপটি ডিভাইসে চালিয়ে UI/DownloadManager ইন্টিগ্রেশন সরাসরি টেস্ট করা হয়নি — Kotlin কম্পোনেন্ট, APK স্ট্রাকচার ও JS লজিক আলাদাভাবে যাচাই করা হয়েছে। ফোনে ইনস্টল করে Settings → Test connection দিয়ে শুরু করলে যেকোনো ডিভাইস-নির্দিষ্ট সমস্যা সহজে ধরা পড়বে।
+
+**নিজে টেস্ট করতে:**
+
+```bash
+cd backend
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pytest -q
+```
+
+---
+
+## ডিজাইন ও প্রযুক্তি
+
+- **Android:** Kotlin, `WebView` + `WebViewAssetLoader` (লোকাল অ্যাসেট `https://appassets.androidplatform.net/…` থেকে লোড হয়), `@JavascriptInterface` bridge `VidGrabNative`, `DownloadManager`, `FileProvider`, `ShareCompat`-শৈলীর Share intent, edge-to-edge `WindowInsets` + `WindowInsetsControllerCompat`। বাহ্যিক UI লাইব্রেরি ছাড়া হালকা অ্যাপ (~২.২ MB)।
+- **Frontend:** Vanilla JavaScript (ES2017+), CSS Custom Properties দিয়ে ডার্ক/লাইট থিম, SVG স্প্রাইট আইকন, গ্লাস/অরোরা ও skeleton অ্যানিমেশন, Web Animations ছাড়া হালকা CSS keyframes, কোনো বিল্ড স্টেপ নেই।
+- **Backend:** Python 3.10+, Starlette + Uvicorn (pure-Python ডিপেন্ডেন্সি, Termux-বান্ধব), yt-dlp, FFmpeg (ঐচ্ছিক), হাতে লেখা `/docs`।
+- **ধন্যবাদ:** [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Starlette](https://www.starlette.io/), [Uvicorn](https://www.uvicorn.org/), [FFmpeg](https://ffmpeg.org/), [AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit)।
+
+---
+
+## English quick guide
+
+**VidGrab** (v1.2.0 PRO) is a self-hosted video downloader: an Android app (Kotlin + WebView/vanilla JS) talks to a Python backend (Starlette + yt-dlp + optional FFmpeg). Users paste or share a public video link, pick a file format (MP4 / WEBM / MKV / M4A / MP3) and a quality/size option, and VidGrab downloads on the server, then saves the finished file to the phone's public `Downloads/VidGrab/` folder through Android's `DownloadManager`.
+
+**What's new in 1.2.0:** GPU-friendly smoothness and power tuning — the aurora backdrop and CTA glow are now static (no per-frame repaint under backdrop-filter glass), smaller blur radii on phone widths, off-screen history cards skipped via `content-visibility`, `touch-action: manipulation` on controls, background polling/tickers paused while the app is hidden (battery/data saving) and refreshed instantly on return, hardware-accelerated WebView with high renderer priority, pre-rasterisation, hidden scrollbars/overscroll, gzip-compressed JSON API responses (~65% smaller: `/api/v1/sites` 1088 → 383 bytes on the wire; media file downloads stay uncompressed), a 128-entry analysis cache, and 10 MB ranged HTTP download chunks for better throughput on throttled CDNs. The release APK is signed with v1 (JAR), v2, v3 and v4 (`.idsig`) schemes.
+
+**What's new in 1.2.0:** a short-lived server analysis cache (5 min default; repeat links answer in ~6–8 ms with an `Instant` badge), single-flight dedupe for concurrent requests of the same URL, lighter YouTube extraction (skips extra DASH/HLS manifests; JS challenge solver off by default for speed, opt-in with `VIDGRAB_JS_RUNTIMES`), recent-link chips, one-tap quick picks (best / smallest / MP3), a skeleton loading card with live elapsed timer and Cancel, cached/highlight badges, expandable description, copy/open/share link actions, download summary stats, history filters, download preferences (preferred format, auto-fetch on paste/share, prefer best quality), and server capability chips — plus a glass/aurora premium visual polish.
+
+**Run the backend**
+
+```bash
+cd backend
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+pkg install ffmpeg                 # Termux (Node.js optional; needed only with VIDGRAB_JS_RUNTIMES)
+# or: sudo apt install ffmpeg python3-venv
+cp .env.example .env                # optional settings
+bash start.sh                          # http://0.0.0.0:8000  ·  docs at /docs
+# Docker alternative:
+docker build -t vidgrab-backend ./backend
+docker run --rm -p 8000:8000 -v vidgrab-data:/data vidgrab-backend
+```
+
+Check `curl http://127.0.0.1:8000/api/v1/health`. If `ffmpeg` fails on Termux with `libssl.so.4: cannot open shared object file`, point `VIDGRAB_EXTRA_LIB_DIR` at a directory with matching OpenSSL libraries before running `bash start.sh`. Without FFmpeg the backend still serves single-file video and M4A audio (merged HD, MKV and MP3 are disabled).
+
+**Install & connect the app**
+
+- APK: `VidGrab-1.2.0-release.apk` (sha256 `1bd473aba31ff2ad1e264328a0088fcf546a38898c9553be33d65d35150127c5`; `adb install VidGrab-1.2.0-release.apk` or copy to the phone).
+- On-phone Termux backend: the default server URL is `http://127.0.0.1:8000` — start the backend with `bash start.sh` on the same phone and the app connects with no setup.
+- Emulator / computer backend: set **Settings → Server URL** to `http://10.0.2.2:8000` (also available as a quick chip and emulator override).
+- Real phone with a computer backend: keep the phone and computer on the same Wi‑Fi, find the computer's LAN IP (e.g. `192.168.1.20`), then in the app open **Settings → Server URL**, enter `http://192.168.1.20:8000`, tap **Test connection**, then **Save settings**. The backend must listen on `0.0.0.0` (the default).
+- Optional: set `VIDGRAB_API_KEY` on the backend and the same key in **Settings → API key**.
+- Rebuild with a baked-in default URL: `cd android && ./gradlew assembleRelease -Pvidgrab.backendUrl=https://your-server.example.com`.
+
+**Use it:** Home → paste a link, use the **Paste** button, tap a **Recent links** chip, or share a link to VidGrab from another app → choose a format tab and a quality/size option (or use a **Quick picks** chip; check the `Recommended`, `Best quality`, `Merged`, `Converted` badges and the `~` estimated size) → **Download** → watch progress in **Downloads** → the file lands in `Downloads/VidGrab`. History keeps the last 50 items with **All / Saved / Failed / Cancelled** filters and **Open**, **Share** and **Remove**; summary stats show Active, Saved and total saved size. Settings → **Download preferences** lets you pick a preferred format (first tab), toggle auto-fetch on paste/share, and prefer best quality. Previews are valid for 30 minutes; after expiry the button becomes **Refresh formats**.
+
+**API:** `GET /`, `/docs`, `/api/v1/health`, `/api/v1/sites`; `POST /api/v1/analyze` (`{url}`), `POST /api/v1/download` (`{analysis_id, option_id}`); `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`, `GET /api/v1/jobs/{id}/file`; `POST /api/v1/jobs/{id}/cancel`; `DELETE /api/v1/jobs/{id}`. Errors are `{"error":{"code","message"}}`. Send `X-API-Key` on private routes when an API key is configured. Clients never receive or send raw yt-dlp format selectors — the backend maps opaque option IDs to validated selectors.
+
+**Signing:** the included release APK is signed with all four Android signing schemes — **v1 (JAR)**, **v2**, **v3** and **v4** (detached `.idsig` generated next to the Gradle output) — using the development keystore in `android/keystore/` and `android/keystore.properties` for sideloading/testing only. Verify with `apksigner verify --min-sdk-version 21 --verbose VidGrab-1.2.0-release.apk` (v1+v2+v3), `apksigner verify --v4-signature-file VidGrab-1.2.0-release.apk.idsig --verbose VidGrab-1.2.0-release.apk` (v4) and `aapt2 dump badging VidGrab-1.2.0-release.apk`. Do not publish that key. For Play Store or long-term distribution, generate your own keystore (see `keystore.properties.example`), keep it private, and keep `keystore/`, `keystore.properties` and `*.jks` out of version control (already listed in `.gitignore`).
+
+**Tests:** `cd backend && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest -q` → 98 passed (includes cache hit/disable, cached-preview downloads, single-flight dedupe, and JSON gzip with uncompressed file downloads). Real end-to-end backend runs (YouTube analyze, single-file MP4, merged HD MP4, MP3, file download, cleanup; first fetch ~3.5–3.7 s and cached repeat calls 6–8 ms on this device) and a jsdom-based frontend suite (202 regression + 78 premium checks = 280) were also verified during the build; in 1.2.0 live gzip was confirmed on `/api/v1/sites` (1088 → 383 bytes). No physical device/emulator was available in the build environment.
+
+**Environment variables (added in 1.1.0):** `VIDGRAB_ANALYSIS_CACHE_SECONDS` (default `300`, `0` disables the URL cache) and `VIDGRAB_JS_RUNTIMES` (empty = fast mode with extra JS solving off; set `node`, `deno`, `quickjs`, `bun`, a list, or `auto` if YouTube needs the solver — it adds several seconds per link on phones). `yt-dlp-ejs` is installed by `requirements.txt` for that opt-in mode.
+
+**Limitations:** public, non-DRM content only; no DRM/paywall/private-account bypass; no playlists or live streams; YouTube bot checks/age gates may need your own `YTDLP_COOKIES_FILE`; the JS challenge solver is off by default for speed — enable `VIDGRAB_JS_RUNTIMES` if a video needs it; FFmpeg is required for merging/MP3/MKV; yt-dlp extraction may need updating when sites change; changing Wi-Fi/network can cause slow first fetches (cache hits and CDN latency vary).
+
+**License / responsible use:** use VidGrab only for videos you own or have permission to download, and follow copyright law and each platform's Terms of Service.

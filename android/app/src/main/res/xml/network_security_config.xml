@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- VidGrab talks to a self-hosted backend. LAN/emulator setups often use
+         plain HTTP, so cleartext is permitted. Use HTTPS for public servers. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

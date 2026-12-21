@@ -1,0 +1,454 @@
+"""Prepare downloaded videos for universal playback (phones, players, TVs).
+
+Every video download is delivered as an MP4 file with:
+
+* H.264 (AVC) video, 8-bit yuv420p (Main profile, level chosen by x264)
+* AAC-LC audio, at most stereo (mono/stereo AAC is copied if already valid)
+* the ``moov`` atom at the front (``-movflags +faststart``)
+
+Already-compatible MP4 files are simply moved into place. Sources whose
+streams are already compatible (H.264 + AAC) are remuxed without re-encoding.
+If only one stream is incompatible, that stream alone is re-encoded; the other
+is copied. Old 24-inch LED TVs and set-top boxes are picky about container,
+codecs, pixel format and the moov position, so the checks are strict.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+# Keep the encoder fast enough for phone CPUs while preserving good quality.
+VIDEO_PRESET = "veryfast"
+VIDEO_CRF = 22
+VIDEO_PROFILE = "main"
+AUDIO_BITRATE = "192k"
+UNIVERSAL_EXT = "mp4"
+_PROBE_TIMEOUT_SECONDS = 30.0
+_FFMPEG_POLL_SECONDS = 0.12
+
+
+class TvCompatError(RuntimeError):
+    """Raised when the downloaded video cannot be made universally playable."""
+
+
+class TvCompatCancelled(Exception):
+    """Raised when the job was cancelled while converting."""
+
+
+class TvCompatPaused(Exception):
+    """Raised when the job was paused while converting."""
+
+
+@dataclass(frozen=True)
+class MediaStreams:
+    """The stream properties that matter for TV/player compatibility."""
+
+    video_codec: str = ""
+    video_profile: str = ""
+    pix_fmt: str = ""
+    width: int | None = None
+    height: int | None = None
+    audio_codec: str = ""
+    audio_profile: str = ""
+    audio_channels: int | None = None
+
+    @property
+    def video_ok(self) -> bool:
+        return self.video_codec == "h264" and self.pix_fmt == "yuv420p"
+
+    @property
+    def audio_ok(self) -> bool:
+        if not self.audio_codec:
+            return True  # silent video is still universally playable
+        if self.audio_codec != "aac":
+            return False
+        profile = (self.audio_profile or "").strip().lower()
+        if profile and profile != "lc":
+            return False
+        if self.audio_channels is not None and self.audio_channels > 2:
+            return False
+        return True
+
+
+def parse_probe_json(data: Any) -> MediaStreams:
+    """Extract the first real video stream and first audio stream from ffprobe."""
+    if not isinstance(data, dict):
+        raise TvCompatError("FFmpeg couldn't read the downloaded video.")
+    streams = data.get("streams")
+    if not isinstance(streams, list):
+        streams = []
+    video: dict[str, Any] | None = None
+    audio: dict[str, Any] | None = None
+    for raw in streams:
+        if not isinstance(raw, dict):
+            continue
+        kind = raw.get("codec_type")
+        if kind == "video" and video is None:
+            disposition = raw.get("disposition")
+            if isinstance(disposition, dict) and int(disposition.get("attached_pic") or 0) == 1:
+                continue  # embedded cover art, not the video track
+            video = raw
+        elif kind == "audio" and audio is None:
+            audio = raw
+    if video is None:
+        raise TvCompatError("The downloaded file doesn't contain a video track.")
+
+    def _text(raw: dict[str, Any] | None, key: str) -> str:
+        value = raw.get(key) if raw else None
+        return str(value or "").strip()
+
+    def _int(raw: dict[str, Any] | None, key: str) -> int | None:
+        if not raw:
+            return None
+        value = raw.get(key)
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed > 0 else None
+
+    return MediaStreams(
+        video_codec=_text(video, "codec_name").lower(),
+        video_profile=_text(video, "profile"),
+        pix_fmt=_text(video, "pix_fmt").lower(),
+        width=_int(video, "width"),
+        height=_int(video, "height"),
+        audio_codec=_text(audio, "codec_name").lower(),
+        audio_profile=_text(audio, "profile"),
+        audio_channels=_int(audio, "channels"),
+    )
+
+
+def ffprobe_command(ffprobe: str, path: Path) -> list[str]:
+    return [
+        ffprobe,
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_streams",
+        str(path),
+    ]
+
+
+def probe_media(ffprobe: str, path: Path, *, timeout: float = _PROBE_TIMEOUT_SECONDS) -> MediaStreams:
+    try:
+        result = subprocess.run(
+            ffprobe_command(ffprobe, path),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise TvCompatError(f"FFmpeg probe failed: {exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip().splitlines()
+        tail = detail[-1][:160] if detail else f"exit {result.returncode}"
+        raise TvCompatError(f"FFmpeg probe failed: {tail}")
+    try:
+        parsed = json.loads(result.stdout or "{}")
+    except ValueError as exc:
+        raise TvCompatError("FFmpeg probe returned unreadable data.") from exc
+    return parse_probe_json(parsed)
+
+
+def mp4_has_faststart(path: Path, *, max_boxes: int = 64) -> bool:
+    """Return True when the MP4 ``moov`` atom occurs before ``mdat``."""
+    try:
+        total = path.stat().st_size
+        with path.open("rb") as handle:
+            position = 0
+            for _ in range(max_boxes):
+                if position + 8 > total:
+                    return False
+                handle.seek(position)
+                header = handle.read(16)
+                if len(header) < 8:
+                    return False
+                box_size = int.from_bytes(header[0:4], "big")
+                box_type = header[4:8]
+                header_len = 8
+                if box_size == 1:
+                    if len(header) < 16:
+                        return False
+                    box_size = int.from_bytes(header[8:16], "big")
+                    header_len = 16
+                elif box_size == 0:
+                    box_size = total - position
+                if box_size < header_len:
+                    return False
+                if box_type == b"moov":
+                    return True
+                if box_type == b"mdat":
+                    return False
+                position += box_size
+    except OSError:
+        return False
+    return False
+
+
+def is_universal_mp4(streams: MediaStreams, path: Path) -> bool:
+    if path.suffix.lower() != ".mp4":
+        return False
+    return bool(streams.video_ok and streams.audio_ok and mp4_has_faststart(path))
+
+
+def conversion_mode(streams: MediaStreams, source: Path) -> str:
+    """Return ``copy`` for ready MP4s, ``remux`` for stream copy, else ``transcode``."""
+    if is_universal_mp4(streams, source):
+        return "copy"
+    if streams.video_ok and streams.audio_ok:
+        return "remux"
+    return "transcode"
+
+
+def build_ffmpeg_command(
+    ffmpeg: str,
+    source: Path,
+    output: Path,
+    streams: MediaStreams,
+    *,
+    force_transcode: bool = False,
+    video_preset: str = VIDEO_PRESET,
+    video_crf: int = VIDEO_CRF,
+    audio_bitrate: str = AUDIO_BITRATE,
+) -> list[str]:
+    """Build the FFmpeg command that writes a universal MP4 to ``output``."""
+    transcode_video = force_transcode or not streams.video_ok
+    transcode_audio = bool(streams.audio_codec) and (
+        force_transcode or not streams.audio_ok
+    )
+
+    cmd: list[str] = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-i",
+        str(source),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-sn",
+        "-dn",
+        "-map_metadata",
+        "0",
+    ]
+    if not transcode_video:
+        cmd += ["-c:v", "copy", "-tag:v", "avc1"]
+    else:
+        cmd += [
+            "-c:v",
+            "libx264",
+            "-preset",
+            video_preset,
+            "-crf",
+            str(video_crf),
+            "-pix_fmt",
+            "yuv420p",
+            "-profile:v",
+            VIDEO_PROFILE,
+            "-tag:v",
+            "avc1",
+            # yuv420p needs even dimensions; trim at most one pixel if odd.
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        ]
+    if not transcode_audio:
+        if streams.audio_codec:
+            cmd += ["-c:a", "copy"]
+        else:
+            cmd += ["-an"]
+    else:
+        cmd += [
+            "-c:a",
+            "aac",
+            "-b:a",
+            audio_bitrate,
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+        ]
+    cmd += ["-movflags", "+faststart", "-f", "mp4", str(output)]
+    return cmd
+
+
+def _resolve_tools(settings: Any) -> tuple[str, str]:
+    # Imported lazily so the standalone analyzer/tests don't create a cycle.
+    from .analyzer import _find_binary
+
+    ffmpeg = _find_binary(settings, "ffmpeg") or shutil.which("ffmpeg")
+    ffprobe = _find_binary(settings, "ffprobe") or shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        raise TvCompatError("Built-in FFmpeg isn't available to prepare this video.")
+    return str(ffmpeg), str(ffprobe)
+
+
+def _stop_process(process: subprocess.Popen[Any]) -> None:
+    try:
+        process.terminate()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=4)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _safe_unlink(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def ensure_universal_mp4(
+    settings: Any,
+    source: Path,
+    target: Path,
+    *,
+    on_mode: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    pause_event: threading.Event | None = None,
+    ffmpeg_override: str | None = None,
+    ffprobe_override: str | None = None,
+    timeout: float | None = None,
+) -> str:
+    """Make ``target`` a universal MP4 from ``source`` and return the mode used.
+
+    Modes: ``copy`` (already compatible, moved into place), ``remux`` (stream
+    copy with faststart) or ``transcode`` (H.264/AAC conversion of any
+    incompatible stream). ``target`` must end in ``.mp4`` in normal use.
+    """
+    source = Path(source)
+    target = Path(target)
+    if not source.is_file():
+        raise TvCompatError("The downloaded video file could not be found.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    if ffmpeg_override and ffprobe_override:
+        ffmpeg, ffprobe = ffmpeg_override, ffprobe_override
+    else:
+        ffmpeg, ffprobe = _resolve_tools(settings)
+
+    streams = probe_media(ffprobe, source)
+    if cancel_event is not None and cancel_event.is_set():
+        raise TvCompatCancelled()
+    if pause_event is not None and pause_event.is_set():
+        raise TvCompatPaused()
+    mode = conversion_mode(streams, source)
+
+    if mode == "copy":
+        if cancel_event is not None and cancel_event.is_set():
+            raise TvCompatCancelled()
+        if pause_event is not None and pause_event.is_set():
+            raise TvCompatPaused()
+        if on_mode:
+            on_mode("copy")
+        if source.resolve() != target.resolve():
+            if target.exists():
+                target.unlink()
+            try:
+                os.replace(source, target)
+            except OSError:
+                shutil.move(str(source), str(target))
+        return "copy"
+
+    if on_mode:
+        on_mode(mode)
+    temp_output = target.with_name(f"{target.stem}.tv-tmp.mp4")
+    error_log = target.with_name(f"{target.stem}.tv-tmp.log")
+    _safe_unlink(temp_output)
+    _safe_unlink(error_log)
+
+    cmd = build_ffmpeg_command(
+        ffmpeg,
+        source,
+        temp_output,
+        streams,
+        force_transcode=(mode == "transcode"),
+    )
+    started = time.monotonic()
+    try:
+        with error_log.open("wb") as err_handle:
+            process = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+            )
+            try:
+                while True:
+                    code = process.poll()
+                    if code is not None:
+                        break
+                    if cancel_event is not None and cancel_event.is_set():
+                        _stop_process(process)
+                        raise TvCompatCancelled()
+                    if pause_event is not None and pause_event.is_set():
+                        _stop_process(process)
+                        raise TvCompatPaused()
+                    if timeout is not None and time.monotonic() - started > timeout:
+                        _stop_process(process)
+                        raise TvCompatError("FFmpeg conversion took too long and was stopped.")
+                    time.sleep(_FFMPEG_POLL_SECONDS)
+            except BaseException:
+                if process.poll() is None:
+                    _stop_process(process)
+                raise
+        if code != 0 or not temp_output.is_file() or temp_output.stat().st_size <= 0:
+            try:
+                detail = error_log.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                detail = ""
+            tail = detail.splitlines()[-1][:200] if detail else f"exit {code}"
+            raise TvCompatError(f"FFmpeg couldn't prepare this video for playback: {tail}")
+        if target.exists():
+            target.unlink()
+        os.replace(temp_output, target)
+    finally:
+        _safe_unlink(temp_output)
+        _safe_unlink(error_log)
+
+    if source.resolve() != target.resolve():
+        _safe_unlink(source)
+    return mode
+
+
+__all__ = [
+    "MediaStreams",
+    "TvCompatCancelled",
+    "TvCompatError",
+    "TvCompatPaused",
+    "UNIVERSAL_EXT",
+    "build_ffmpeg_command",
+    "conversion_mode",
+    "ensure_universal_mp4",
+    "ffprobe_command",
+    "is_universal_mp4",
+    "mp4_has_faststart",
+    "parse_probe_json",
+    "probe_media",
+]

@@ -1,0 +1,352 @@
+from __future__ import annotations
+
+import io
+import json
+import urllib.error
+
+import pytest
+
+from app import instagram
+from app.errors import (
+    INSTAGRAM_BLOCKED_MESSAGE,
+    INSTAGRAM_CAROUSEL_MESSAGE,
+    INSTAGRAM_FETCH_FAILED_MESSAGE,
+    INSTAGRAM_NO_VIDEO_MESSAGE,
+    INSTAGRAM_RATE_LIMITED_MESSAGE,
+    INSTAGRAM_UNAVAILABLE_MESSAGE,
+    friendly_ytdlp_error,
+)
+from app.formats import build_format_catalog
+from app.instagram import (
+    INSTAGRAM_FAST_FORMAT_ID,
+    InstagramFastError,
+    parse_instagram_embed_html,
+    parse_instagram_url,
+)
+
+IG_URL = "https://www.instagram.com/reel/Dd9zglGT6sg/"
+IG_TARGET = parse_instagram_url(IG_URL)
+
+
+@pytest.fixture(autouse=True)
+def _clear_instagram_cache():
+    instagram.clear_instagram_cache()
+    yield
+    instagram.clear_instagram_cache()
+
+
+def _sample_media(**overrides):
+    media = {
+        "__typename": "GraphVideo",
+        "id": "3998578583404522272",
+        "shortcode": "Dd9zglGT6sg",
+        "is_video": True,
+        "video_url": "https://instagram.fccu9-3.fna.fbcdn.net/o1/v/t2/video.mp4?_nc_cat=101&oe=TEST",
+        "dimensions": {"width": 720, "height": 1280},
+        "video_duration": 9.959,
+        "display_url": "https://instagram.fccu9-6.fna.fbcdn.net/v/thumb.jpg",
+        "thumbnail_src": "https://instagram.fccu9-6.fna.fbcdn.net/v/thumb2.jpg",
+        "owner": {"id": "4230970654", "username": "naveensingh_bth"},
+        "edge_media_to_caption": {"edges": [{"node": {"text": "Comment “CAR” for the Prompt\nSecond line"}}]},
+        "video_view_count": 12345,
+        "taken_at_timestamp": 1797774726,
+        "product_type": "clips",
+    }
+    media.update(overrides)
+    return media
+
+
+def _sample_context(media=None, *, context_overrides=None):
+    context = {"type": "GraphVideo", "shortcode": "Dd9zglGT6sg", "copyright_blocked": False}
+    if context_overrides:
+        context.update(context_overrides)
+    return {"context": context, "gql_data": {"shortcode_media": _sample_media() if media is None else media}}
+
+
+def _embed_html(context):
+    encoded = json.dumps(context, ensure_ascii=False)
+    # Mirror the real embed page: contextJSON is a JSON string inside JSON.
+    return (
+        "<!DOCTYPE html><html><script>"
+        'requireLazy(["PolarisEmbed"], function(){ return {"contextJSON":'
+        + json.dumps(encoded)
+        + "}; });</script></html>"
+    )
+
+
+class _FakeResponse:
+    def __init__(self, body: str, url: str, status: int = 200):
+        self._body = body.encode("utf-8")
+        self._url = url
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def geturl(self):
+        return self._url
+
+    def read(self, size=-1):
+        return self._body if size is None or size < 0 else self._body[:size]
+
+
+@pytest.mark.parametrize(
+    ("url", "kind", "code", "canonical"),
+    [
+        (IG_URL, "reel", "Dd9zglGT6sg", IG_URL),
+        ("https://www.instagram.com/reel/Dd9zglGT6sg/?igsh=abc&utm_source=ig_web", "reel", "Dd9zglGT6sg", IG_URL),
+        ("https://www.instagram.com/p/Chunk8-jurw/", "p", "Chunk8-jurw", "https://www.instagram.com/p/Chunk8-jurw/"),
+        ("https://instagram.com/reels/Dd9zglGT6sg?igsh=x", "reel", "Dd9zglGT6sg", IG_URL),
+        ("https://m.instagram.com/naveensingh_bth/reel/Dd9zglGT6sg/", "reel", "Dd9zglGT6sg", IG_URL),
+        ("https://www.instagram.com/share/reel/Dd9zglGT6sg/", "reel", "Dd9zglGT6sg", IG_URL),
+        ("https://www.instagram.com/tv/AbC123_-x/", "tv", "AbC123_-x", "https://www.instagram.com/tv/AbC123_-x/"),
+        ("https://www.instagr.am/p/Chunk8-jurw/", "p", "Chunk8-jurw", "https://www.instagram.com/p/Chunk8-jurw/"),
+    ],
+)
+def test_parse_instagram_urls(url, kind, code, canonical):
+    target = parse_instagram_url(url)
+    assert target is not None
+    assert (target.kind, target.code, target.canonical_url) == (kind, code, canonical)
+    assert instagram.is_instagram_url(url) is True
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "not a url",
+        "https://www.youtube.com/watch?v=test1234567",
+        "https://www.instagram.com/naveensingh_bth/",
+        "https://www.instagram.com/explore/tags/cars/",
+        "https://www.instagram.com/reel/ab/",
+        "https://evilinstagram.com/reel/Dd9zglGT6sg/",
+        "ftp://www.instagram.com/reel/Dd9zglGT6sg/",
+    ],
+)
+def test_non_instagram_or_non_media_urls_are_ignored(url):
+    assert parse_instagram_url(url) is None
+    assert instagram.is_instagram_url(url) is False
+
+
+def test_parse_embed_builds_single_progressive_info_with_numeric_sizes():
+    info = parse_instagram_embed_html(_embed_html(_sample_context()), IG_TARGET)
+    assert info["id"] == "Dd9zglGT6sg"
+    assert info["title"] == "Comment “CAR” for the Prompt"
+    assert info["description"].startswith("Comment “CAR” for the Prompt\nSecond line")
+    assert info["uploader"] == "naveensingh_bth"
+    assert info["channel"] == "naveensingh_bth"
+    assert info["duration"] == 9.959
+    assert info["webpage_url"] == IG_URL
+    assert info["extractor_key"] == "Instagram"
+    assert info["thumbnail"] == "https://instagram.fccu9-6.fna.fbcdn.net/v/thumb.jpg"
+    assert info["view_count"] == 12345
+    assert info["upload_date"] == "20261220"
+
+    assert len(info["formats"]) == 1
+    fmt = info["formats"][0]
+    assert fmt["format_id"] == INSTAGRAM_FAST_FORMAT_ID
+    assert fmt["ext"] == "mp4"
+    assert fmt["url"].startswith("https://instagram.fccu9-3.fna.fbcdn.net/")
+    assert (fmt["width"], fmt["height"]) == (720, 1280)
+    assert fmt["http_headers"]["Referer"] == "https://www.instagram.com/"
+    assert fmt["http_headers"]["User-Agent"] == instagram.EMBED_USER_AGENT
+
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+    assert [group["id"] for group in catalog.groups] == ["mp4", "mp3"]
+    assert catalog.default_format == "mp4"
+    video = next(spec for spec in catalog.specs.values() if spec.kind == "video")
+    assert video.format_selector == INSTAGRAM_FAST_FORMAT_ID
+    audio = next(spec for spec in catalog.specs.values() if spec.kind == "audio")
+    assert audio.output_ext == "mp3"
+    assert audio.format_selector == "bestaudio/best"
+    assert audio.needs_ffmpeg is True
+    for group in catalog.groups:
+        for option in group["options"]:
+            assert option["size_bytes"] and option["size_bytes"] > 0
+            assert option["size_text"]
+            assert "unknown" not in option["size_text"].lower()
+
+
+@pytest.mark.parametrize(
+    ("html", "code", "permanent", "message"),
+    [
+        (
+            "<html>Login • Instagram</html>",
+            "instagram_fetch_failed",
+            False,
+            INSTAGRAM_FETCH_FAILED_MESSAGE,
+        ),
+        (
+            "<html>The link to this photo or video may be broken, or the post may have been removed.</html>",
+            "instagram_unavailable",
+            True,
+            INSTAGRAM_UNAVAILABLE_MESSAGE,
+        ),
+        (
+            _embed_html(_sample_context(context_overrides={"copyright_blocked": True})),
+            "instagram_blocked",
+            True,
+            INSTAGRAM_BLOCKED_MESSAGE,
+        ),
+        (
+            _embed_html(
+                _sample_context(
+                    _sample_media(
+                        __typename="GraphSidecar",
+                        is_video=False,
+                        edge_sidecar_to_children={"edges": [{"node": {}}]},
+                        video_url=None,
+                    )
+                )
+            ),
+            "playlist_unsupported",
+            True,
+            INSTAGRAM_CAROUSEL_MESSAGE,
+        ),
+        (
+            _embed_html(_sample_context(_sample_media(__typename="GraphImage", is_video=False, video_url=None))),
+            "instagram_no_video",
+            True,
+            INSTAGRAM_NO_VIDEO_MESSAGE,
+        ),
+        (
+            _embed_html(_sample_context(_sample_media(video_url=None))),
+            "instagram_fetch_failed",
+            False,
+            INSTAGRAM_FETCH_FAILED_MESSAGE,
+        ),
+        (
+            _embed_html({"context": {"copyright_blocked": False}, "gql_data": {}}),
+            "instagram_fetch_failed",
+            False,
+            INSTAGRAM_FETCH_FAILED_MESSAGE,
+        ),
+    ],
+)
+def test_parse_embed_specific_failures(html, code, permanent, message):
+    with pytest.raises(InstagramFastError) as caught:
+        parse_instagram_embed_html(html, IG_TARGET)
+    exc = caught.value
+    assert exc.code == code
+    assert exc.permanent is permanent
+    assert exc.message == message
+
+
+def test_fetch_fast_info_caches_by_shortcode_and_returns_copies(monkeypatch):
+    calls = []
+    html = _embed_html(_sample_context())
+
+    def fake_urlopen(request, timeout=None):
+        calls.append((request.full_url, request.get_header("User-agent"), timeout))
+        return _FakeResponse(html, request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+
+    first = instagram.fetch_instagram_fast_info(IG_URL + "?igsh=abc", timeout=9)
+    second = instagram.fetch_instagram_fast_info("https://www.instagram.com/p/Dd9zglGT6sg/", timeout=9)
+    assert first is not None and second is not None
+    assert len(calls) == 1
+    assert calls[0][0] == "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/"
+    assert calls[0][1] == "Mozilla/5.0"
+    assert calls[0][2] == 9.0
+    assert first == second
+
+    first["formats"][0]["url"] = "https://changed.example/video.mp4"
+    third = instagram.fetch_instagram_fast_info(IG_URL, timeout=9)
+    assert third is not None
+    assert third["formats"][0]["url"].startswith("https://instagram.fccu9-3.fna.fbcdn.net/")
+    assert len(calls) == 1
+
+
+def test_fetch_fast_info_retries_alternate_embed_path_on_404(monkeypatch):
+    calls = []
+    html = _embed_html(_sample_context())
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        if "/reel/" in request.full_url:
+            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b""))
+        return _FakeResponse(html, request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    info = instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert info is not None
+    assert calls == [
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/p/Dd9zglGT6sg/embed/captioned/",
+    ]
+
+
+def test_fetch_fast_info_reports_unavailable_after_both_404(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert caught.value.code == "instagram_unavailable"
+    assert caught.value.permanent is True
+    assert len(calls) == 2
+
+
+def test_fetch_fast_info_rate_limit_does_not_retry_alternate_path(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, io.BytesIO(b"wait"))
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert caught.value.code == "instagram_rate_limited"
+    assert caught.value.permanent is False
+    assert caught.value.message == INSTAGRAM_RATE_LIMITED_MESSAGE
+    assert len(calls) == 1
+
+
+def test_fetch_fast_info_handles_timeout_without_alternate_retry(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert caught.value.code == "instagram_fetch_failed"
+    assert caught.value.permanent is False
+    assert len(calls) == 1
+
+
+def test_fetch_fast_info_returns_none_for_other_sites(monkeypatch):
+    def fail_urlopen(*args, **kwargs):  # pragma: no cover - must not be called
+        raise AssertionError("network should not be touched for non-Instagram URLs")
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fail_urlopen)
+    assert instagram.fetch_instagram_fast_info("https://www.youtube.com/watch?v=test1234567") is None
+
+
+def test_friendly_errors_for_instagram_extractor_messages():
+    code, message = friendly_ytdlp_error(
+        Exception("ERROR: [Instagram] Dep1i9tvK5z: Instagram sent an empty media response. The post may be private.")
+    )
+    assert code == "instagram_fetch_failed"
+    assert message == INSTAGRAM_FETCH_FAILED_MESSAGE
+
+    code, message = friendly_ytdlp_error(
+        Exception("ERROR: [Instagram] Please wait a few minutes before you try again. require_login")
+    )
+    assert code == "instagram_rate_limited"
+    assert message == INSTAGRAM_RATE_LIMITED_MESSAGE
+
+    code, message = friendly_ytdlp_error(Exception("ERROR: [Instagram] copyright_blocked is true"))
+    assert code == "instagram_blocked"
+    assert message == INSTAGRAM_BLOCKED_MESSAGE

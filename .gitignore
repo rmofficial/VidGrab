@@ -1,0 +1,35 @@
+# Python / backend
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/data/
+.env
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+*.apk.idsig
+
+# Signing material — never commit real keys or passwords
+keystore/
+keystore.properties
+*.jks
+*.keystore
+
+# Logs / OS noise
+*.log
+.DS_Store
+Thumbs.db
+
+# Release APKs copied to the project root are build outputs, not source.
+# Remove this line if you intentionally ship binaries in your repository.
+/VidGrab-*.apk
+
+# Runtime logs from backend start/daemon scripts
+/backend/err.txt
+/backend/out.txt

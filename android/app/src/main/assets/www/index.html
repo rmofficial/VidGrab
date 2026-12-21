@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#08070F">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="VidGrab — download public videos from YouTube, Facebook, Instagram and 1000+ sites in the format, quality and size you choose.">
+  <title>VidGrab — Video Downloader</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237C5CFF'/%3E%3Cstop offset='1' stop-color='%23FF4D9D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 13v24M21 27l11 11 11-11M18 47h28' fill='none' stroke='%23fff' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+
+<!-- ============================================================== SVG icons -->
+<svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h10"/><path d="M18 6h2"/><circle cx="16" cy="6" r="2"/><path d="M4 12h2"/><path d="M10 12h10"/><circle cx="8" cy="12" r="2"/><path d="M4 18h10"/><path d="M18 18h2"/><circle cx="16" cy="18" r="2"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.81 13.12a5 5 0 0 0 7.07 7.07L13 19.07"/></symbol>
+  <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6"/><path d="M9 16h4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/><path d="M5 3v4"/><path d="M3 5h4"/><path d="M19 17v4"/><path d="M17 19h4"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.8-.4L16 11"/><rect x="2" y="6" width="14" height="12" rx="2"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.9 18a2 2 0 0 0 1.7 3h16.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="m19 6-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m4.9 19.1 1.4-1.4"/><path d="m17.7 6.3 1.4-1.4"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01"/><path d="M7 16.5h.01"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="m3 3 18 18"/><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.2"/><path d="M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 4.2-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2"/><path d="m17 5 3 3"/><path d="m14 8 2.5 2.5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7Z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.3.9-4.5 4.4 1 6.1L12 17.2 6.5 20l1-6.1L3 9.5l6.3-.9Z"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-9 9"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18Z"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 2v6"/><path d="M15 2v6"/><path d="M6 8h12v3a6 6 0 0 1-12 0Z"/><path d="M12 17v5"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.7 4H7.3a2 2 0 0 0-1.8 1.1Z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-crown" viewBox="0 0 24 24"><path d="m3 8 4.5 3.5L12 5l4.5 6.5L21 8l-1.8 10H4.8Z"/><path d="M5 21h14"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h7"/><path d="M15 6h5"/><circle cx="13" cy="6" r="2"/><path d="M4 12h1"/><path d="M9 12h11"/><circle cx="7" cy="12" r="2"/><path d="M4 18h9"/><path d="M17 18h3"/><circle cx="15" cy="18" r="2"/></symbol>
+  <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7.5 8 5.5 8-5.5"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4 1.5-4-2.5-6-3"/><path d="M15 21v-3.3c0-.9.3-1.6.9-2.1 3-.3 6.1-1.5 6.1-6.6a5.1 5.1 0 0 0-1.4-3.5 4.8 4.8 0 0 0-.1-3.6s-1.1-.3-3.6 1.4a12.4 12.4 0 0 0-6.6 0C7.8 1.6 6.7 1.9 6.7 1.9a4.8 4.8 0 0 0-.1 3.6A5.1 5.1 0 0 0 5.2 9c0 5 3.1 6.3 6.1 6.6.5.5.8 1.2.8 2.1V21"/><path d="M9 19v2"/></symbol>
+  <symbol id="i-facebook" viewBox="0 0 24 24"><path d="M15 3.5h-2.5A4 4 0 0 0 8.5 7.5V11H5.5v3.5h3V21H12v-6.5h3l.5-3.5H12V8a1 1 0 0 1 1-1h2Z"/></symbol>
+</svg>
+
+<div class="app" id="app">
+
+  <!-- ============================================================ top bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" class="icon"><use href="#i-download"></use></svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">VidGrab <span class="brand-pro">PRO</span></span>
+          <span class="brand-tag">Your format. Your size.</span>
+        </div>
+      </div>
+      <button id="healthPill" class="health-pill is-checking" type="button" title="Tap to re-check backend connection" aria-live="polite">
+        <span class="health-dot"></span>
+        <span id="healthText">Checking…</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main" class="main">
+
+    <!-- ============================================================== HOME -->
+    <section id="view-home" class="view" aria-label="Home">
+
+      <div class="hero">
+        <p class="eyebrow"><span class="eyebrow-dot"></span> Video &amp; audio downloader</p>
+        <h1>Download videos in <span class="grad-text">your format, your size.</span></h1>
+        <p class="hero-sub">Paste a link from YouTube, Facebook, Instagram and 1000+ sites. Pick the exact format, quality and file size before you save.</p>
+        <div class="hero-stats" aria-label="Highlights">
+          <span class="hero-stat"><svg class="icon"><use href="#i-globe"></use></svg>1000+ sites</span>
+          <span class="hero-stat"><svg class="icon"><use href="#i-layers"></use></svg>5 formats</span>
+          <span class="hero-stat"><svg class="icon"><use href="#i-zap"></use></svg>Up to 4K</span>
+        </div>
+      </div>
+
+      <div class="card analyzer-card">
+        <label class="field-label" for="urlInput">Video link</label>
+        <div class="url-row">
+          <div class="input-shell url-shell">
+            <svg class="icon input-icon"><use href="#i-link"></use></svg>
+            <input id="urlInput" type="url" inputmode="url" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://youtube.com/watch?v=…" aria-describedby="urlHint">
+            <button id="clearUrlBtn" class="icon-btn inside" type="button" hidden aria-label="Clear link">
+              <svg class="icon"><use href="#i-x"></use></svg>
+            </button>
+          </div>
+          <button id="pasteBtn" class="btn btn-ghost paste-btn" type="button" aria-label="Paste link from clipboard">
+            <svg class="icon"><use href="#i-clipboard"></use></svg>
+            <span class="paste-label">Paste</span>
+          </button>
+        </div>
+        <button id="analyzeBtn" class="btn btn-primary btn-lg btn-block analyze-btn" type="button">
+          <svg class="icon"><use href="#i-sparkles"></use></svg>
+          <span id="analyzeBtnText">Fetch formats</span>
+        </button>
+        <p id="urlHint" class="hint">Works with video pages and share links. Playlists and live streams aren’t supported.</p>
+        <div class="platform-row" id="platformRow" aria-label="Supported platforms"></div>
+        <div id="recentSection" class="recent-section" hidden>
+          <div class="recent-head">
+            <span class="recent-title"><svg class="icon"><use href="#i-clock"></use></svg>Recent links</span>
+            <button id="clearRecentBtn" class="text-btn" type="button">Clear</button>
+          </div>
+          <div id="recentChips" class="recent-chips"></div>
+        </div>
+      </div>
+
+      <div id="analyzeError" class="notice notice-error" role="alert" hidden>
+        <div class="notice-icon"><svg class="icon"><use href="#i-alert"></use></svg></div>
+        <div class="notice-body">
+          <h4 id="analyzeErrorTitle">Couldn’t fetch formats</h4>
+          <p id="analyzeErrorMessage"></p>
+          <button id="analyzeErrorAction" class="btn btn-ghost btn-sm notice-btn" type="button" hidden>
+            <span id="analyzeErrorActionText">Try again</span>
+            <svg class="icon"><use href="#i-arrow-right"></use></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="analyzeLoading" class="card loading-card" hidden aria-live="polite">
+        <div class="loading-head">
+          <div class="loading-spinner" aria-hidden="true"></div>
+          <div class="loading-copy">
+            <h4 id="analyzeLoadingTitle">Reading video details…</h4>
+            <p id="analyzeLoadingText">Fetching available formats, codecs and file sizes. This usually takes a few seconds.</p>
+          </div>
+          <button id="analyzeCancelBtn" class="btn btn-ghost btn-sm loading-cancel" type="button">Cancel</button>
+        </div>
+        <div class="loading-progress" aria-hidden="true"><div class="loading-progress-bar"></div></div>
+        <div class="loading-skeleton" aria-hidden="true">
+          <div class="sk-thumb shimmer"></div>
+          <div class="sk-lines">
+            <div class="sk-line shimmer w-85"></div>
+            <div class="sk-line shimmer w-55"></div>
+            <div class="sk-pills">
+              <div class="sk-pill shimmer"></div>
+              <div class="sk-pill shimmer"></div>
+              <div class="sk-pill shimmer"></div>
+            </div>
+          </div>
+        </div>
+        <div class="loading-foot">
+          <span class="loading-elapsed" id="analyzeElapsed">0s</span>
+          <span class="loading-tip">Repeat links open instantly from the server cache.</span>
+        </div>
+      </div>
+
+      <section id="resultSection" class="result" hidden aria-label="Video details and formats">
+        <article class="card media-card">
+          <div class="thumb-wrap">
+            <img id="resThumb" alt="" decoding="async">
+            <div class="thumb-fallback" id="resThumbFallback" hidden aria-hidden="true">
+              <div class="thumb-fallback-icon"><svg class="icon"><use href="#i-play"></use></svg></div>
+            </div>
+            <span class="media-scrim" aria-hidden="true"></span>
+            <span class="badge media-badge instant-badge" id="resCachedBadge" hidden title="Served from the server's short-lived cache"><svg class="icon"><use href="#i-zap"></use></svg>Instant</span>
+            <span class="badge media-badge platform-badge" id="resPlatform"></span>
+            <span class="badge media-badge duration-badge" id="resDuration"></span>
+            <span class="media-ready-pill" aria-hidden="true"><svg class="icon"><use href="#i-check-circle"></use></svg>Formats ready</span>
+          </div>
+          <div class="media-info">
+            <div class="media-eyebrow-row">
+              <span class="media-eyebrow"><svg class="icon"><use href="#i-sparkles"></use></svg>Ready to grab</span>
+            </div>
+            <h2 id="resTitle" class="media-title"></h2>
+            <div class="meta-row">
+              <span class="meta-item" id="resUploaderWrap" hidden><svg class="icon"><use href="#i-user"></use></svg><span id="resUploader"></span></span>
+              <span class="meta-item" id="resViewsWrap" hidden><svg class="icon"><use href="#i-eye"></use></svg><span id="resViews"></span></span>
+              <span class="meta-item" id="resDateWrap" hidden><svg class="icon"><use href="#i-clock"></use></svg><span id="resDate"></span></span>
+            </div>
+            <div id="resHighlights" class="res-highlights" hidden></div>
+            <div class="media-actions">
+              <button id="resCopyLinkBtn" class="chip-btn" type="button"><svg class="icon"><use href="#i-copy"></use></svg><span>Copy link</span></button>
+              <button id="resOpenLinkBtn" class="chip-btn" type="button"><svg class="icon"><use href="#i-external"></use></svg><span>Open page</span></button>
+              <button id="resShareLinkBtn" class="chip-btn" type="button"><svg class="icon"><use href="#i-share"></use></svg><span>Share</span></button>
+            </div>
+            <button id="resDescToggle" class="desc-toggle" type="button" hidden aria-expanded="false">
+              <span id="resDescToggleText">Show description</span>
+              <svg class="icon"><use href="#i-chevron-down"></use></svg>
+            </button>
+            <p id="resDesc" class="media-desc" hidden></p>
+            <p id="resFfmpegNote" class="inline-note" hidden></p>
+          </div>
+        </article>
+
+        <div class="section-head result-head">
+          <div class="section-head-copy">
+            <span class="eyebrow section-eyebrow"><span class="eyebrow-dot"></span> Choose &amp; download</span>
+            <h3>Pick your perfect format</h3>
+            <p>Tap Download beside any size to save that exact file in-app.</p>
+          </div>
+          <span class="format-count-pill" id="formatCountPill" hidden></span>
+        </div>
+
+        <div id="quickPicks" class="quick-picks" hidden aria-label="Quick picks"></div>
+
+        <div class="format-tabs" id="formatTabs" role="tablist" aria-label="File formats"></div>
+        <p class="format-desc" id="formatDesc"></p>
+        <div class="option-list" id="optionList" role="radiogroup" aria-label="Quality and size options"></div>
+
+        <div class="result-foot">
+          <p class="expiry-note" id="expiryNote">
+            <svg class="icon"><use href="#i-clock"></use></svg>
+            <span id="expiryText">Preview valid for 30:00</span>
+          </p>
+          <span class="result-secure"><svg class="icon"><use href="#i-shield"></use></svg>Direct &amp; resumable</span>
+        </div>
+
+      </section>
+
+      <div class="disclaimer">
+        <svg class="icon"><use href="#i-shield"></use></svg>
+        <p><strong>Play fair.</strong> Download only videos you own or have permission to save. VidGrab doesn’t bypass DRM, paywalls or private accounts.</p>
+      </div>
+    </section>
+
+    <!-- =========================================================== DOWNLOADS -->
+    <section id="view-downloads" class="view" aria-label="Downloads" hidden>
+      <div class="view-head">
+        <div>
+          <h2>Downloads</h2>
+          <p id="downloadsSub">Track progress and open your saved files.</p>
+        </div>
+        <button id="openFolderBtn" class="btn btn-ghost btn-sm" type="button">
+          <svg class="icon"><use href="#i-folder"></use></svg>
+          <span>Folder</span>
+        </button>
+      </div>
+
+      <div id="downloadStats" class="stats-strip" hidden aria-label="Download summary">
+        <div class="stat-card">
+          <span class="stat-value" id="statActive">0</span>
+          <span class="stat-label">Active</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-value" id="statSaved">0</span>
+          <span class="stat-label">Saved</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-value" id="statSize">0 B</span>
+          <span class="stat-label">Total saved</span>
+        </div>
+      </div>
+
+      <div id="activeSection" class="stack" hidden>
+        <div class="section-title-row">
+          <h3>In progress</h3>
+          <span id="activeCountPill" class="count-pill">0</span>
+        </div>
+        <div id="activeList" class="stack"></div>
+      </div>
+
+      <div id="historySection" class="stack" hidden>
+        <div class="section-title-row">
+          <h3>History</h3>
+          <button id="clearHistoryBtn" class="text-btn" type="button">Clear history</button>
+        </div>
+        <div id="historyFilters" class="filter-chips" hidden role="tablist" aria-label="Filter history">
+          <button type="button" class="filter-chip is-active" data-history-filter="all" role="tab" aria-selected="true">All <span class="filter-count">0</span></button>
+          <button type="button" class="filter-chip" data-history-filter="saved" role="tab" aria-selected="false">Saved <span class="filter-count">0</span></button>
+          <button type="button" class="filter-chip" data-history-filter="failed" role="tab" aria-selected="false">Failed <span class="filter-count">0</span></button>
+          <button type="button" class="filter-chip" data-history-filter="cancelled" role="tab" aria-selected="false">Cancelled <span class="filter-count">0</span></button>
+        </div>
+        <div id="historyList" class="stack"></div>
+      </div>
+
+      <div id="downloadsEmpty" class="empty-card">
+        <div class="empty-art" aria-hidden="true">
+          <div class="empty-orb"><svg class="icon"><use href="#i-inbox"></use></svg></div>
+        </div>
+        <h4>Nothing here yet</h4>
+        <p>Paste a video link on Home, choose the format and size you want, and your download will appear here.</p>
+        <button class="btn btn-primary btn-sm" type="button" data-goto="home">
+          <svg class="icon"><use href="#i-sparkles"></use></svg>
+          Find a video
+        </button>
+      </div>
+    </section>
+
+    <!-- ============================================================ SETTINGS -->
+    <section id="view-settings" class="view" aria-label="Settings" hidden>
+      <div class="view-head">
+        <div>
+          <h2>Settings</h2>
+          <p>Make VidGrab yours.</p>
+        </div>
+      </div>
+
+      <div class="stack">
+
+        <section class="card settings-card">
+          <div class="card-title">
+            <span class="icon-orb pink"><svg class="icon"><use href="#i-sun"></use></svg></span>
+            <div>
+              <h3>Appearance</h3>
+              <p>Pick a vibe that suits you.</p>
+            </div>
+          </div>
+          <div class="segmented" id="themeSegment" role="radiogroup" aria-label="Theme">
+            <button type="button" data-theme="dark" role="radio" aria-checked="false"><svg class="icon"><use href="#i-moon"></use></svg><span>Dark</span></button>
+            <button type="button" data-theme="light" role="radio" aria-checked="false"><svg class="icon"><use href="#i-sun"></use></svg><span>Light</span></button>
+            <button type="button" data-theme="system" role="radio" aria-checked="false"><svg class="icon"><use href="#i-phone"></use></svg><span>System</span></button>
+          </div>
+        </section>
+
+        <section class="card settings-card">
+          <div class="card-title">
+            <span class="icon-orb violet"><svg class="icon"><use href="#i-sliders"></use></svg></span>
+            <div>
+              <h3>Download preferences</h3>
+              <p>Make every fetch feel tailored to you.</p>
+            </div>
+          </div>
+
+          <label class="field-label">Preferred format</label>
+          <div class="pref-grid" id="prefFormatGroup" role="radiogroup" aria-label="Preferred format">
+            <button type="button" class="pref-chip" data-pref-format="auto" role="radio" aria-checked="false">Auto</button>
+            <button type="button" class="pref-chip" data-pref-format="mp4" role="radio" aria-checked="false">MP4</button>
+            <button type="button" class="pref-chip" data-pref-format="webm" role="radio" aria-checked="false">WEBM</button>
+            <button type="button" class="pref-chip" data-pref-format="mkv" role="radio" aria-checked="false">MKV</button>
+            <button type="button" class="pref-chip" data-pref-format="m4a" role="radio" aria-checked="false">M4A</button>
+            <button type="button" class="pref-chip" data-pref-format="mp3" role="radio" aria-checked="false">MP3</button>
+          </div>
+          <p class="hint">The format tab that opens first when a video offers it.</p>
+
+          <div class="toggle-list">
+            <div class="toggle-row">
+              <div class="toggle-copy">
+                <strong>Auto-fetch on paste &amp; share</strong>
+                <span>Start reading the link as soon as you paste or share it.</span>
+              </div>
+              <button id="autoAnalyzeToggle" class="switch" type="button" role="switch" aria-checked="true" aria-label="Auto-fetch on paste and share"><span></span></button>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-copy">
+                <strong>Prefer best quality</strong>
+                <span>Preselect the highest quality option instead of the default.</span>
+              </div>
+              <button id="preferBestToggle" class="switch" type="button" role="switch" aria-checked="false" aria-label="Prefer best quality"><span></span></button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card settings-card">
+          <div class="card-title">
+            <span class="icon-orb cyan"><svg class="icon"><use href="#i-folder"></use></svg></span>
+            <div>
+              <h3>Saved files</h3>
+              <p>Finished downloads live on your device.</p>
+            </div>
+          </div>
+          <div class="kv-row">
+            <span>Save location</span>
+            <strong>Downloads/VidGrab</strong>
+          </div>
+          <div class="btn-row">
+            <button id="openDownloadsFolderBtn" class="btn btn-ghost" type="button">
+              <svg class="icon"><use href="#i-folder"></use></svg>
+              <span>Open folder</span>
+            </button>
+            <button id="openAppSettingsBtn" class="btn btn-ghost" type="button">
+              <svg class="icon"><use href="#i-settings"></use></svg>
+              <span>App permissions</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="card settings-card">
+          <div class="card-title">
+            <span class="icon-orb amber"><svg class="icon"><use href="#i-info"></use></svg></span>
+            <div>
+              <h3>About VidGrab</h3>
+              <p id="aboutVersion">Version 1.4.15</p>
+            </div>
+          </div>
+          <p class="about-text" id="aboutText">A self-contained Android app with a built-in Python backend, yt-dlp and FFmpeg running on your phone. Choose MP4, WEBM, MKV, M4A, MP3 and more — with the exact quality and file size you want. Downloaded videos are delivered as universal MP4 (H.264 + AAC) for phones, players and TVs.</p>
+          <div class="kv-row">
+            <span>Server</span>
+            <strong id="aboutServerStatus">Not checked yet</strong>
+          </div>
+          <div class="btn-row">
+            <button id="resetSettingsBtn" class="btn btn-ghost danger" type="button">
+              <svg class="icon"><use href="#i-refresh"></use></svg>
+              <span>Reset settings</span>
+            </button>
+          </div>
+          <div class="disclaimer small">
+            <svg class="icon"><use href="#i-shield"></use></svg>
+            <p>Only download public videos you have the right to save. VidGrab does not bypass DRM, paid content or private accounts.</p>
+          </div>
+        </section>
+
+        <section class="developer-block" aria-labelledby="developerHeading">
+          <p class="developer-kicker" id="developerHeading">Developer</p>
+          <div class="developer-card">
+            <div class="developer-card-inner">
+              <div class="developer-hero">
+                <div class="developer-avatar-wrap">
+                  <div class="developer-avatar-ring">
+                    <img class="developer-avatar" src="img/developer-rahul.jpg" alt="Rahul Mandal" width="108" height="108" loading="lazy" decoding="async">
+                  </div>
+                  <span class="developer-active"><i aria-hidden="true"></i>Active</span>
+                </div>
+                <div class="developer-identity">
+                  <div class="developer-name-row">
+                    <h3 class="developer-name">Rahul Mandal</h3>
+                    <span class="developer-role-badge">Creator</span>
+                  </div>
+                  <p class="developer-role">App Developer &amp; Maintainer</p>
+                  <div class="developer-badges" aria-label="Roles">
+                    <span class="developer-badge developer-badge-founder">Founder</span>
+                    <span class="developer-badge developer-badge-verified">Verified</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="developer-divider" aria-hidden="true"></div>
+
+              <p class="developer-social-title">Contact &amp; Social</p>
+              <div class="developer-links">
+                <button class="developer-link" type="button" data-developer-url="mailto:rahulmandal.official@zohomail.in" aria-label="Email Rahul Mandal at rahulmandal.official@zohomail.in">
+                  <span class="developer-link-icon"><svg class="icon"><use href="#i-mail"></use></svg></span>
+                  <span class="developer-link-copy">
+                    <span class="developer-link-label">Email</span>
+                    <span class="developer-link-value">rahulmandal.official@zohomail.in</span>
+                  </span>
+                  <svg class="icon developer-link-chevron"><use href="#i-chevron-right"></use></svg>
+                </button>
+
+                <button class="developer-link" type="button" data-developer-url="tel:7430852038" aria-label="Call Rahul Mandal at 7430852038">
+                  <span class="developer-link-icon"><svg class="icon"><use href="#i-phone"></use></svg></span>
+                  <span class="developer-link-copy">
+                    <span class="developer-link-label">Phone</span>
+                    <span class="developer-link-value">7430852038</span>
+                  </span>
+                  <svg class="icon developer-link-chevron"><use href="#i-chevron-right"></use></svg>
+                </button>
+
+                <button class="developer-link" type="button" data-developer-url="https://github.com/rmofficial" aria-label="Open Rahul Mandal's GitHub profile">
+                  <span class="developer-link-icon"><svg class="icon"><use href="#i-github"></use></svg></span>
+                  <span class="developer-link-copy">
+                    <span class="developer-link-label">GitHub</span>
+                    <span class="developer-link-value">github.com/rmofficial</span>
+                  </span>
+                  <svg class="icon developer-link-chevron"><use href="#i-chevron-right"></use></svg>
+                </button>
+
+                <button class="developer-link" type="button" data-developer-url="https://www.facebook.com/rahulmandal.official" aria-label="Open Rahul Mandal on Facebook">
+                  <span class="developer-link-icon"><svg class="icon"><use href="#i-facebook"></use></svg></span>
+                  <span class="developer-link-copy">
+                    <span class="developer-link-label">Facebook</span>
+                    <span class="developer-link-value">Rahul Mandal</span>
+                  </span>
+                  <svg class="icon developer-link-chevron"><use href="#i-chevron-right"></use></svg>
+                </button>
+              </div>
+
+              <p class="developer-copyright">© 2026 Rahul Mandal · All rights reserved</p>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ========================================================== bottom nav -->
+  <nav class="bottom-nav" aria-label="Main navigation">
+    <div class="bottom-nav-inner">
+      <button class="nav-btn is-active" type="button" data-tab="home" aria-current="page">
+        <span class="nav-icon-wrap"><svg class="icon"><use href="#i-home"></use></svg></span>
+        <span>Home</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="downloads">
+        <span class="nav-icon-wrap">
+          <svg class="icon"><use href="#i-download"></use></svg>
+          <span id="navBadge" class="nav-badge" hidden>1</span>
+        </span>
+        <span>Downloads</span>
+      </button>
+      <button class="nav-btn" type="button" data-tab="settings">
+        <span class="nav-icon-wrap"><svg class="icon"><use href="#i-settings"></use></svg></span>
+        <span>Settings</span>
+      </button>
+    </div>
+  </nav>
+</div>
+
+<!-- =============================================================== toasts -->
+<div id="toastHost" class="toast-host" aria-live="polite" aria-atomic="false"></div>
+
+<!-- ================================================================ modal -->
+<div id="modalRoot" class="modal-root" hidden>
+  <div class="modal-backdrop" data-modal-cancel></div>
+  <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalBody">
+    <div class="modal-grip" aria-hidden="true"></div>
+    <div id="modalIcon" class="modal-icon" hidden></div>
+    <h3 id="modalTitle"></h3>
+    <div id="modalBody" class="modal-body"></div>
+    <div class="modal-actions">
+      <button id="modalCancel" class="btn btn-ghost" type="button">Cancel</button>
+      <button id="modalConfirm" class="btn btn-primary" type="button">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<script src="js/app.js"></script>
+</body>
+</html>
