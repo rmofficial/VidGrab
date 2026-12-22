@@ -1,0 +1,62 @@
+name: Build and attach release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.4.17)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" >/dev/null
+
+      - name: Restore release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PROPERTIES_B64: ${{ secrets.KEYSTORE_PROPERTIES_B64 }}
+        run: |
+          mkdir -p android/keystore
+          printf '%s' "$KEYSTORE_B64" | base64 -d > android/keystore/vidgrab-release.jks
+          printf '%s' "$KEYSTORE_PROPERTIES_B64" | base64 -d > android/keystore.properties
+
+      - name: Build release APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --console=plain
+
+      - name: Verify and attach APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          OUT="VidGrab-${TAG#v}-release.apk"
+          cp "$APK" "$OUT"
+          sha256sum "$OUT"
+          stat -c '%s bytes' "$OUT"
+          bash "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$OUT"
+          gh release upload "$TAG" "$OUT" --clobber --repo "$GITHUB_REPOSITORY"
