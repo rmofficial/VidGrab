@@ -827,7 +827,7 @@ def test_analysis_expires_and_asks_for_refresh(tmp_path, monkeypatch):
 def test_health_reports_analysis_cache_setting(tmp_path, monkeypatch):
     with make_client(tmp_path, monkeypatch) as (client, _app):
         data = client.get("/api/v1/health").json()
-        assert data["version"] == "1.4.15"
+        assert data["version"] == "1.4.16"
         assert data["analysis_cache_seconds"] == 900
         assert data["analysis_cache_max_entries"] == 512
 
@@ -957,12 +957,13 @@ def test_json_responses_use_gzip_but_file_downloads_do_not(tmp_path, monkeypatch
 # ------------------------------------------------------------ speed & large files
 def test_settings_defaults_favor_fast_metadata_and_large_downloads(tmp_path):
     settings = Settings(data_dir=tmp_path / "data")
-    assert settings.version == "1.4.15"
+    assert settings.version == "1.4.16"
     assert settings.analysis_cache_seconds == 900
     assert settings.analysis_cache_max_entries == 512
     assert settings.analyze_socket_timeout == 12
     assert settings.analyze_retries == 1
     assert settings.fragment_downloads == 8
+    assert settings.parallel_http_downloads is True
     assert settings.download_retries == 3
     assert settings.download_fragment_retries == 3
     assert settings.job_ttl_seconds == 6 * 3600
@@ -985,6 +986,8 @@ def test_download_options_use_parallel_fragments_large_chunks_and_original_strea
         assert opts is not None
         assert opts["concurrent_fragment_downloads"] == 8
         assert opts["http_chunk_size"] == 32 * 1024 * 1024
+        assert opts["vidgrab_parallel_http"] is True
+        assert opts["vidgrab_parallel_connections"] == 8
         assert opts["retries"] == 3
         assert opts["fragment_retries"] == 3
         assert opts["continuedl"] is True
@@ -1057,6 +1060,7 @@ def test_settings_from_env_reads_and_clamps_tuning(monkeypatch, tmp_path):
     monkeypatch.setenv("VIDGRAB_MAX_CONCURRENT_DOWNLOADS", "99")
     monkeypatch.setenv("VIDGRAB_MAX_CONCURRENT_ANALYSES", "0")
     monkeypatch.setenv("VIDGRAB_FRAGMENT_DOWNLOADS", "6")
+    monkeypatch.setenv("VIDGRAB_PARALLEL_HTTP", "0")
     monkeypatch.setenv("VIDGRAB_ANALYSIS_CACHE_MAX_ENTRIES", "5000")
     monkeypatch.setenv("VIDGRAB_DOWNLOAD_RETRIES", "7")
     monkeypatch.setenv("VIDGRAB_DOWNLOAD_FRAGMENT_RETRIES", "9")
@@ -1067,6 +1071,7 @@ def test_settings_from_env_reads_and_clamps_tuning(monkeypatch, tmp_path):
     assert settings.max_concurrent_downloads == 16
     assert settings.max_concurrent_analyses == 1
     assert settings.fragment_downloads == 6
+    assert settings.parallel_http_downloads is False
     assert settings.analysis_cache_max_entries == 2048
     assert settings.download_retries == 7
     assert settings.download_fragment_retries == 9

@@ -26,8 +26,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 # Keep the encoder fast enough for phone CPUs while preserving good quality.
+# 1440p+ sources (the default pick on 4K/2K pages) use the faster preset so
+# the single-pass conversion after 99% finishes sooner; smaller videos keep
+# the slightly better compressing preset.
 VIDEO_PRESET = "veryfast"
 VIDEO_CRF = 22
+VIDEO_PRESET_HIGH_RES = "superfast"
+VIDEO_CRF_HIGH_RES = 23
+HIGH_RES_MIN_HEIGHT = 1440
 VIDEO_PROFILE = "main"
 AUDIO_BITRATE = "192k"
 UNIVERSAL_EXT = "mp4"
@@ -213,6 +219,23 @@ def conversion_mode(streams: MediaStreams, source: Path) -> str:
     return "transcode"
 
 
+def video_encode_tuning(streams: MediaStreams) -> tuple[str, int]:
+    """Pick the x264 preset/CRF for this source's resolution."""
+    height = streams.height or 0
+    if height >= HIGH_RES_MIN_HEIGHT:
+        return VIDEO_PRESET_HIGH_RES, VIDEO_CRF_HIGH_RES
+    return VIDEO_PRESET, VIDEO_CRF
+
+
+def _needs_even_dimensions_scale(streams: MediaStreams) -> bool:
+    """True when dimensions are unknown or odd (H.264 4:2:0 needs even sizes)."""
+    width = streams.width
+    height = streams.height
+    if not width or not height:
+        return True
+    return bool(width % 2 or height % 2)
+
+
 def build_ffmpeg_command(
     ffmpeg: str,
     source: Path,
@@ -220,15 +243,20 @@ def build_ffmpeg_command(
     streams: MediaStreams,
     *,
     force_transcode: bool = False,
-    video_preset: str = VIDEO_PRESET,
-    video_crf: int = VIDEO_CRF,
+    video_preset: str | None = None,
+    video_crf: int | None = None,
     audio_bitrate: str = AUDIO_BITRATE,
 ) -> list[str]:
     """Build the FFmpeg command that writes a universal MP4 to ``output``."""
     transcode_video = force_transcode or not streams.video_ok
-    transcode_audio = bool(streams.audio_codec) and (
-        force_transcode or not streams.audio_ok
-    )
+    # Only re-encode a stream that is actually incompatible. Previously the
+    # transcode path forced audio re-encoding too, wasting time even when the
+    # source already carried compatible AAC-LC stereo audio.
+    transcode_audio = bool(streams.audio_codec) and not streams.audio_ok
+    if video_preset is None or video_crf is None:
+        default_preset, default_crf = video_encode_tuning(streams)
+        video_preset = video_preset or default_preset
+        video_crf = default_crf if video_crf is None else video_crf
 
     cmd: list[str] = [
         ffmpeg,
@@ -264,10 +292,10 @@ def build_ffmpeg_command(
             VIDEO_PROFILE,
             "-tag:v",
             "avc1",
-            # yuv420p needs even dimensions; trim at most one pixel if odd.
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
         ]
+        if _needs_even_dimensions_scale(streams):
+            # yuv420p needs even dimensions; trim at most one pixel if odd.
+            cmd += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
     if not transcode_audio:
         if streams.audio_codec:
             cmd += ["-c:a", "copy"]
@@ -388,7 +416,9 @@ def ensure_universal_mp4(
         source,
         temp_output,
         streams,
-        force_transcode=(mode == "transcode"),
+        # Per-stream compatibility decides what to re-encode: a video-only
+        # mismatch keeps compatible audio copied instead of re-encoding it.
+        force_transcode=False,
     )
     started = time.monotonic()
     try:
@@ -451,4 +481,5 @@ __all__ = [
     "mp4_has_faststart",
     "parse_probe_json",
     "probe_media",
+    "video_encode_tuning",
 ]

@@ -45,6 +45,11 @@ def _youtube_dl_class():
 
         cls = real_youtube_dl
         YoutubeDL = cls
+        # Only the real downloader needs the parallel HTTP hook; tests that
+        # inject a fake YoutubeDL class stay on their own path.
+        from . import fast_http
+
+        fast_http.install()
     return cls
 
 
@@ -766,9 +771,13 @@ class JobManager:
                 # safe for phone CPUs and still recovers individual fragments.
                 "concurrent_fragment_downloads": self.settings.fragment_downloads,
                 # Larger ranged HTTP chunks cut connection/request overhead for
-                # multi-GB files (10 GB = ~320 requests instead of ~1000) while
-                # streaming straight to disk (no full-chunk RAM buffering).
+                # multi-GB files when the single-stream fallback is used.
                 "http_chunk_size": 32 * 1024 * 1024,
+                # Multi-connection Range downloader for direct HTTP(S) media:
+                # splits each stream into small chunks and fetches them in
+                # parallel with resumable per-chunk progress.
+                "vidgrab_parallel_http": bool(self.settings.parallel_http_downloads),
+                "vidgrab_parallel_connections": min(8, self.settings.fragment_downloads),
                 "nopart": False,
                 "trim_file_name": 120,
                 "windowsfilenames": False,
@@ -1224,6 +1233,11 @@ class JobManager:
                     continue
 
                 logger.warning("Job %s failed: %s", job.id, describe_exception_for_log(exc))
+                if not transient:
+                    # Delete the partial files before publishing the failed
+                    # status so clients that poll the terminal state never see
+                    # a half-cleaned job directory.
+                    self._remove_dir(job.job_dir)
                 with self._lock:
                     current = self._jobs.get(job.id)
                     if current is None:
@@ -1246,8 +1260,6 @@ class JobManager:
                     # stopped instead of starting over.
                     current.resumable = bool(transient)
                     self._persist_job_locked(current)
-                if not transient:
-                    self._remove_dir(job.job_dir)
                 return
 
     def _wait_retry_delay(self, job: Job, delay: float) -> bool:

@@ -3,8 +3,8 @@
 **A self-contained Android video downloader — pick the exact format, quality and size, then download with pause/resume, multi-connection speed and a built-in offline backend.**
 
 - **Repository:** https://github.com/rmofficial/VidGrab
-- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.15
-- **Version:** `1.4.15` (`versionCode 22`) · Package `com.vidgrab.app`
+- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.16
+- **Version:** `1.4.16` (`versionCode 23`) · Package `com.vidgrab.app`
 - **Platform:** Android 8.0+ (API 26+) · `arm64-v8a`
 - **Developer:** Rahul Mandal · [github.com/rmofficial](https://github.com/rmofficial)
 
@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.15** is the current release. It adds the FDM-style multi-connection segmented download engine, segment-level resume, live speed/ETA on both device and backend, and related reliability fixes. See [Release History](#16-release-history).
+> **Version 1.4.16** is the current release. It speeds up all three slow stages: the backend fetch now uses a parallel multi-connection Range downloader, conversion only re-encodes streams that actually need it and uses a faster encoder preset for 1440p+ sources, and repeated URL checks reuse a short-lived DNS cache. The FDM-style device save engine from v1.4.15 is unchanged. See [Release History](#16-release-history).
 
 ---
 
@@ -87,7 +87,7 @@ In addition, VidGrab has dedicated fast paths for:
 - **Every option always displays a numeric size** — exact when the source provides it, or a `~` estimate derived from bitrate × duration or a resolution/fps bitrate ladder. The UI never shows "unknown" size.
 - Badges: `Recommended`, `Best quality`, `Merged` (video + audio combined with FFmpeg) and `Converted` (FFmpeg conversion).
 - Quick picks: **Best quality**, **Smallest size**, **MP3 audio**.
-- Merged/HD downloads are never re-encoded; streams are muxed with FFmpeg.
+- Merged/HD downloads are stream-copied whenever the source streams are already compatible (H.264 video, AAC-LC stereo audio); only an incompatible stream is re-encoded to H.264/AAC with FFmpeg (see [section 2.4](#24-universal-mp4-output)).
 
 ### 2.4 Universal MP4 output
 
@@ -97,7 +97,7 @@ Every video download is delivered as an MP4 playable on phones, desktop players,
 - **AAC-LC** audio, mono/stereo.
 - `moov` atom at the front (`-movflags +faststart`).
 
-Compatible streams are stream-copied (remuxed) without re-encoding. If only one stream is incompatible, only that stream is re-encoded (`backend/app/tvcompat.py`).
+Compatible streams are stream-copied (remuxed) without re-encoding. If only one stream is incompatible, only that stream is re-encoded (`backend/app/tvcompat.py`): a VP9/AV1 video can be converted to H.264 while its already-compatible AAC-LC stereo audio is copied untouched. Conversion targets H.264 Main profile with CRF 23 and preset `superfast` for 1440p+ sources (4K/2K) or CRF 22 with `veryfast` below that; the pixel-dimension scale filter is only added for odd or unknown dimensions.
 
 ### 2.5 Fast analysis, previews and caching
 
@@ -107,10 +107,11 @@ Compatible streams are stream-copied (remuxed) without re-encoding. If only one 
 - Concurrent analyses of the same link are de-duplicated (single-flight).
 - YouTube analysis skips unnecessary DASH/HLS manifest fetches; the JS challenge solver is **disabled by default** (fast mode), and can be enabled with a configured JS runtime if needed.
 - Analyze socket timeout 12 s, 1 retry.
+- Public DNS answers used for URL validation are cached per host for **5 minutes** (LRU, 256 hosts); blocked/private answers are never cached.
 
 ### 2.6 Download manager (FDM-style, v1.4.15)
 
-- **Multi-connection segmented engine** for files ≥ 2 MiB when the server supports HTTP Range.
+- **Multi-connection segmented engine** for files ≥ 2 MiB when the server supports HTTP Range (device save; unchanged UI and behavior).
 - **Segment-level resume**: per-segment byte progress is stored atomically in a `.part.segments` sidecar, so pause, cancel, network drops, app swipe-away or process restarts resume each segment exactly where it stopped.
 - Automatic **single-stream fallback** if the server ignores Range or returns an inconsistent response.
 - **Live speed and ETA** (EWMA-smoothed) in the UI for both the backend download phase and the device save phase.
@@ -207,8 +208,8 @@ These features were deliberately removed and are not part of the app:
 1. The user pastes, types or shares a link. The app calls `POST /api/v1/analyze`.
 2. The backend checks its URL cache. On a miss, yt-dlp extracts metadata and format options; the backend returns a preview (`analysis_id`, 30-minute TTL) with format groups and selectable options.
 3. The user taps the **Download** button beside a format option. The app sends only `{analysis_id, option_id}` to `POST /api/v1/download`.
-4. The backend validates the option, creates a background job (`job_id`), and starts downloading with yt-dlp (8 fragments, 32 MB HTTP chunks, retries, resumable partial files). The app polls job status (stages, progress, speed, ETA).
-5. When video processing is needed, `tvcompat.py` verifies streams with FFprobe and remuxes/transcodes to universal H.264/AAC MP4.
+4. The backend validates the option, creates a background job (`job_id`), and starts downloading with yt-dlp (parallel multi-connection HTTP Range fetch for direct files, 8 fragments for segmented sources, 32 MB fallback chunks, retries, resumable `.part` + `.part.segments`). The app polls job status (stages, progress, speed, ETA).
+5. When video processing is needed, `tvcompat.py` verifies streams with FFprobe and remuxes/transcodes to universal H.264/AAC MP4, re-encoding only incompatible streams.
 6. When the job is `ready`, the app queues a device-side save via `DownloadService`. The service streams `/api/v1/jobs/{job_id}/file`, which supports HTTP Range.
 7. `DownloadService` downloads into a private `.part` file — using the multi-connection segmented engine when possible — with progress persisted by `DownloadStore`.
 8. Before publishing a completed file, the embedded backend's copy is deleted to reduce peak storage. The file is then written to `Downloads/VidGrab/` via MediaStore (Android 10+) or legacy storage (Android 8–9).
@@ -240,7 +241,7 @@ VidGrab/
 ├── README.md                         # This document
 ├── README.v12.bak                    # Legacy README backup (historical)
 ├── .gitignore                        # Excludes build outputs, signing keys, secrets
-├── VidGrab-1.4.15-release.apk        # Signed release APK (local build output, not committed)
+├── VidGrab-1.4.16-release.apk        # Signed release APK (local build output, not committed)
 ├── android/
 │   ├── app/
 │   │   ├── build.gradle.kts          # App config, signing, Chaquopy setup
@@ -277,6 +278,7 @@ VidGrab/
     │   ├── analyzer.py               # Metadata analysis, caches, concurrency
     │   ├── formats.py                # Format catalog → safe OptionSpec list
     │   ├── jobs.py                   # JobManager, progress, retries, persistence
+    │   ├── fast_http.py              # Parallel Range HttpFD for backend fetches
     │   ├── tvcompat.py               # Universal H.264/AAC MP4 preparation
     │   ├── instagram.py              # Public Instagram embed fast path
     │   ├── pornhub.py                # Public PornHub fast path
@@ -289,6 +291,7 @@ VidGrab/
     │   ├── test_api.py
     │   ├── test_formats.py
     │   ├── test_formatting_security.py
+    │   ├── test_fast_http.py
     │   ├── test_instagram.py
     │   ├── test_pornhub.py
     │   └── test_tvcompat.py
@@ -310,9 +313,12 @@ VidGrab uses a two-stage pipeline: the **backend** fetches and processes the sel
 
 ### 5.1 Backend download stage
 
-- yt-dlp downloads the selected option using:
+- **Parallel Range downloader (`backend/app/fast_http.py`)** — a drop-in `HttpFD` subclass selected by the `vidgrab_parallel_http` option for direct HTTP(S) media streams with a known exact `filesize` ≥ 2 MiB. The file is split into ranges of about 4 MiB (at most 64 chunks) and fetched with up to 8 concurrent HTTP connections (`Range: bytes=start-end`, `Accept-Encoding: identity`). Each worker validates `206 Partial Content` + `Content-Range`, retries transient errors, and writes straight to its byte offset in the preallocated `.part` file with `os.pwrite`.
+- Per-chunk progress is stored atomically in a `.part.segments` JSON sidecar (`version`, `total`, `{start, end, done}` list) before the file is preallocated and every ~400 ms afterwards, so pause, cancel, network loss or a backend restart resumes each chunk from its saved offset. The sidecar is removed on completion.
+- If the server ignores Range (`200`), returns an inconsistent `Content-Range`, or the range layout is unknown (live/HLS/DASH fragments, `request_data`, explicit Range/section requests, external downloader), the downloader falls back to yt-dlp's original single-stream path.
+- Remaining yt-dlp options:
   - 8 parallel fragments for segmented sources,
-  - 32 MB ranged HTTP chunks streamed to disk,
+  - 32 MB ranged HTTP chunks for the single-stream path,
   - 3 download retries and 3 fragment retries,
   - 15 s socket timeout,
   - partial `.part` files preserved for resume.
@@ -323,7 +329,7 @@ VidGrab uses a two-stage pipeline: the **backend** fetches and processes the sel
 - Video options are passed through `tvcompat.py` to guarantee H.264/AAC MP4 playback. Audio extraction produces M4A (stream copy) or MP3 (192 kbps conversion).
 - Progress reporting uses a `_ProgressState` helper with **70/30 EMA speed smoothing** and an ETA computed from the overall remaining bytes. The EMA resets when switching to the second stream of a merged download.
 
-### 5.2 Device-side segmented engine (v1.4.15)
+### 5.2 Device-side segmented engine (v1.4.15, unchanged in v1.4.16)
 
 When saving a completed file from the backend, `DownloadService` first probes Range support:
 
@@ -370,7 +376,7 @@ Each segment is at least 512 KiB long (the segment count is capped so no segment
 ### 5.6 Speed and ETA
 
 - **Device engine:** a shared `SpeedMeter` class computes EWMA-smoothed bytes/second and remaining ETA for both single-stream and segmented downloads. Values are exposed through `getDownloadInfo` (`speedBps`, `etaSeconds`), shown in the save-phase UI as e.g. `2.4 MB/s · 12s left`, and reset to zero/unknown when paused, retrying, completed or cancelled.
-- **Backend:** `_ProgressState` smooths yt-dlp's reported speed with a 70/30 EMA and calculates ETA from remaining bytes. Values are included in every job snapshot as `speed_bps` and `eta_seconds`.
+- **Backend:** `_ProgressState` smooths yt-dlp's reported speed with a 70/30 EMA and calculates ETA from remaining bytes. The parallel HTTP downloader reports aggregated multi-connection speed/ETA every 200 ms. Values are included in every job snapshot as `speed_bps` and `eta_seconds`.
 - Save-phase polling runs every **500 ms**.
 
 ---
@@ -491,7 +497,8 @@ All settings are optional. Defaults below reflect `backend/app/config.py`; copy 
 | `VIDGRAB_ANALYSIS_CACHE_MAX_ENTRIES` | `512` (8–2048) | LRU cache size |
 | `VIDGRAB_MAX_CONCURRENT_DOWNLOADS` | `3` (1–16) | Parallel download jobs |
 | `VIDGRAB_MAX_CONCURRENT_ANALYSES` | `4` (1–16) | Parallel analyses |
-| `VIDGRAB_FRAGMENT_DOWNLOADS` | `8` (1–16) | Parallel fragments for segmented sources |
+| `VIDGRAB_FRAGMENT_DOWNLOADS` | `8` (1–16) | Parallel fragments for segmented sources; also caps parallel Range connections (max 8) |
+| `VIDGRAB_PARALLEL_HTTP` | `1` (on) | Backend parallel Range downloader for direct HTTP(S) files; `0` forces yt-dlp's single stream |
 | `VIDGRAB_DOWNLOAD_RETRIES` | `3` (0–20) | Download retries |
 | `VIDGRAB_DOWNLOAD_FRAGMENT_RETRIES` | `3` (0–20) | Fragment retries |
 | `VIDGRAB_DOWNLOAD_SOCKET_TIMEOUT` | `15` s (5–300) | Download socket timeout |
@@ -529,7 +536,7 @@ All settings are optional. Defaults below reflect `backend/app/config.py`; copy 
 
 - The embedded server always listens on `127.0.0.1:8000` and uses the built-in defaults. No server URL, API key or backend configuration UI is exposed in the app.
 - For development, a different backend URL can be baked in at build time with `-Pvidgrab.backendUrl=...` (see [Build from Source](#10-build-from-source)).
-- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.15`.
+- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.16`.
 
 ### 7.4 Optional cookies (own/authorized content only)
 
@@ -555,21 +562,21 @@ Never share or commit your cookies file. Only use it for content you own or are 
 
 | Property | Value |
 |---|---|
-| File | `VidGrab-1.4.15-release.apk` |
-| Size | **60,669,725 bytes** (~57.9 MiB) |
-| SHA-256 | `2a689ca6f7957282d6064d28dc9e2aeed3d49ba42bb8f09c93e7c742a24a461d` |
+| File | `VidGrab-1.4.16-release.apk` |
+| Size | **60,685,972 bytes** (~57.9 MiB) |
+| SHA-256 | `171c23bcb69b914d8ea3175fa808e29a68550605cc7ba501c6c0a2476aceeee7` |
 | Package | `com.vidgrab.app` |
-| Version | `1.4.15` (`versionCode 22`) |
+| Version | `1.4.16` (`versionCode 23`) |
 | Min / Target SDK | 26 / 36 |
 | ABI | `arm64-v8a` |
 | Signature | APK Signature Scheme v2 + v3 |
 | Signing certificate SHA-256 | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` |
 
-Download the APK from the [v1.4.15 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.15) or build it yourself. Verify the checksum before installing:
+Download the APK from the [v1.4.16 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.16) or build it yourself. Verify the checksum before installing:
 
 ```bash
-sha256sum VidGrab-1.4.15-release.apk
-# Expected: 2a689ca6f7957282d6064d28dc9e2aeed3d49ba42bb8f09c93e7c742a24a461d
+sha256sum VidGrab-1.4.16-release.apk
+# Expected: 171c23bcb69b914d8ea3175fa808e29a68550605cc7ba501c6c0a2476aceeee7
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -583,9 +590,9 @@ An `.idsig` file from a build is not required for installation and can be ignore
 
 ### 8.3 Installation steps
 
-1. Copy the APK to the phone and tap it (or run `adb install -r VidGrab-1.4.15-release.apk`). Allow "Install unknown apps" if prompted.
+1. Copy the APK to the phone and tap it (or run `adb install -r VidGrab-1.4.16-release.apk`). Allow "Install unknown apps" if prompted.
 2. Open VidGrab. The first launch can take a few seconds while the WebView initializes and FFmpeg is extracted. The health pill shows "Starting server…" and then "Online".
-3. Confirm **Settings → About VidGrab** shows Version `1.4.15` and a connected server with FFmpeg ready.
+3. Confirm **Settings → About VidGrab** shows Version `1.4.16` and a connected server with FFmpeg ready.
 4. Paste or share a public video link, choose a format option, and tap **Download**. The file is saved to `Downloads/VidGrab/`.
 
 ### 8.4 Permissions
@@ -601,7 +608,7 @@ An `.idsig` file from a build is not required for installation and can be ignore
 The build environment has no adb, physical device or emulator. After installing, confirm:
 
 - [ ] The health pill reaches "Online" within a few seconds.
-- [ ] **Settings → About** shows Version `1.4.15`; there is no App updates card or updater option.
+- [ ] **Settings → About** shows Version `1.4.16`; there is no App updates card or updater option.
 - [ ] Each result option shows one **Download** button beside its numeric size; no External button exists anywhere.
 - [ ] Dark/Light theme switching is instant and the layout remains readable.
 - [ ] An Instagram public reel/post analyzes quickly and shows MP4 + MP3 options.
@@ -696,7 +703,7 @@ cd android
   keyPassword=your-key-password
   ```
 
-- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.15 APK verifies with v2 + v3.
+- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.16 APK verifies with v2 + v3.
 - **Never commit** `keystore.properties`, `*.jks` / `*.keystore`, `.env`, cookies files or API keys. They are listed in `.gitignore`.
 - The repository's existing keystore is a development key for personal testing/sideloading. For a Play Store or long-term public release, generate your own keystore and keep it backed up securely.
 
@@ -724,7 +731,7 @@ Verification:
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/health
-# Expect version "1.4.15", embedded false (standalone), ffmpeg_available true, etc.
+# Expect version "1.4.16", embedded false (standalone), ffmpeg_available true, etc.
 ```
 
 API documentation page: `http://127.0.0.1:8000/docs`.
@@ -753,7 +760,7 @@ The Android app ships FFmpeg 7.1.1 CLI + shared libraries from youtubedl-android
 ```bash
 cd backend
 .venv/bin/python -m pytest -q
-# 203 passed
+# 213 passed
 ```
 
 Test modules:
@@ -762,10 +769,11 @@ Test modules:
 |---|---|
 | `tests/test_api.py` | API contracts, analyze/download flow, pause/resume/cancel, retries/wake, restart persistence, cache/single-flight, gzip, auth, Instagram/PornHub fast paths, progress smoothing |
 | `tests/test_formats.py` | Format catalog, option IDs, quality/size logic |
-| `tests/test_formatting_security.py` | Text/format helpers, URL validation/SSRF rules, filename sanitization |
+| `tests/test_formatting_security.py` | Text/format helpers, URL validation/SSRF rules, DNS cache, filename sanitization |
+| `tests/test_fast_http.py` | Parallel Range fetch correctness, sidecar resume, Range-ignored fallback, pause persistence, downloader selection hook |
 | `tests/test_instagram.py` | Instagram URL parsing, embed parser, cache, error handling |
 | `tests/test_pornhub.py` | PornHub URL/parser, media resolution, cache, error handling |
-| `tests/test_tvcompat.py` | Universal MP4 stream checks, remux/transcode decisions, cancellation |
+| `tests/test_tvcompat.py` | Universal MP4 stream checks, remux/transcode decisions, per-stream audio copy, preset/CRF tuning, cancellation |
 
 Test/dev dependencies are in `backend/requirements-dev.txt`.
 
@@ -773,15 +781,15 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 
 - `node --check android/app/src/main/assets/www/js/app.js`
 - HTML checks: no duplicate IDs, no nested buttons.
-- CSS checks: balanced braces (656/656 at v1.4.15), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView).
+- CSS checks: balanced braces (656/656 at v1.4.16), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView).
 
-### 11.3 Release verification (v1.4.15)
+### 11.3 Release verification (v1.4.16)
 
 - Clean release build: `./gradlew clean :app:assembleRelease --console=plain` → **BUILD SUCCESSFUL**.
 - `apksigner verify`: v2 + v3 true; certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e`.
-- Package metadata: `versionCode 22`, `versionName 1.4.15`, `com.vidgrab.app`, minSdk 26, targetSdk 36, `arm64-v8a`.
-- APK inspection confirmed backend version `1.4.15` in the packaged bytecode, backend speed/ETA smoothing present, and no external-download-manager or updater bridges/endpoints/UI.
-- Bundled frontend contains the live-speed UI and version `1.4.15`.
+- Package metadata: `versionCode 23`, `versionName 1.4.16`, `com.vidgrab.app`, minSdk 26, targetSdk 36, `arm64-v8a`.
+- APK inspection confirmed backend version `1.4.16` in the packaged bytecode, the parallel HTTP downloader and per-stream conversion tuning present, and no external-download-manager or updater bridges/endpoints/UI.
+- Bundled frontend contains the live-speed UI and version `1.4.16`.
 
 ### 11.4 Not verified in the build environment
 
@@ -869,6 +877,14 @@ The software is provided "as is", without warranty of any kind, express or impli
 ---
 
 ## 16. Release History
+
+### v1.4.16 — `versionCode 23`
+- Added **backend parallel Range downloader** (`backend/app/fast_http.py`): direct HTTP(S) files with known exact size ≥ 2 MiB are fetched with up to 8 concurrent connections in ~4 MiB ranges (max 64 chunks), written in place with `os.pwrite`, with a resumable `.part.segments` sidecar, aggregated speed/ETA reporting, retries and automatic single-stream fallback when Range is unsupported or inconsistent.
+- **Faster conversion:** `ensure_universal_mp4` now re-encodes only the incompatible stream (compatible AAC audio is stream-copied even on the transcode path); 1440p+ sources use `superfast` preset + CRF 23, smaller sources keep `veryfast` + CRF 22; the even-dimension scale filter is omitted for known even dimensions.
+- **Faster URL checks:** public DNS answers used in SSRF validation are cached per host for 5 minutes (LRU 256, public-only, thread-safe); blocked answers are never cached.
+- Readme clarified that merged/HD files are stream-copied when compatible and only incompatible streams are re-encoded.
+- Retained everything from v1.4.15 and earlier (device segmented engine, no external manager, no updater, one Download button per option, universal MP4, developer card, public-content-only policy).
+- Tests: **213 passed** (new `test_fast_http.py` plus updated security and tvcompat tests).
 
 ### v1.4.15 — `versionCode 22`
 - Added FDM-style **multi-connection segmented download engine** (4–8 parallel HTTP Range segments for files ≥ 2 MiB, 512 KiB minimum per segment) with a `.part.segments` sidecar and segment-level resume.

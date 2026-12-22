@@ -6,10 +6,21 @@ import hmac
 import ipaddress
 import re
 import socket
+import threading
+import time
+from collections import OrderedDict
 from urllib.parse import urlsplit
 
 _URL_PATTERN = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _TRAILING_PUNCTUATION = ".,;:!?)]}>'\""
+# DNS answers are cached briefly so repeated analyses/downloads of the same
+# host don't each pay a synchronous resolver round-trip. Blocked (private)
+# answers are never cached, and public answers expire quickly to limit
+# DNS-rebinding exposure.
+_DNS_CACHE_TTL_SECONDS = 300.0
+_DNS_CACHE_MAX_ENTRIES = 256
+_dns_cache: "OrderedDict[str, tuple[float, tuple[str, ...]]]" = OrderedDict()
+_dns_cache_lock = threading.Lock()
 _BLOCKED_HOSTS = {
     "localhost",
     "localhost.localdomain",
@@ -61,6 +72,50 @@ def extract_url(text: str) -> str | None:
             break
         url = url[:-1]
     return url or None
+
+
+def clear_dns_cache() -> None:
+    """Drop cached DNS answers (used by tests and after connectivity changes)."""
+    with _dns_cache_lock:
+        _dns_cache.clear()
+
+
+def _resolve_public_addresses(host: str, port: int) -> tuple[str, ...]:
+    """Resolve ``host`` and reject private/local addresses, with a short LRU cache."""
+    now = time.monotonic()
+    with _dns_cache_lock:
+        cached = _dns_cache.get(host)
+        if cached is not None and cached[0] > now:
+            _dns_cache.move_to_end(host)
+            return cached[1]
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError) as exc:
+        raise UrlValidationError(
+            "Couldn't find that website. Check the link or your server's internet connection."
+        ) from exc
+    if not infos:
+        raise UrlValidationError("Couldn't find that website. Check the link and try again.")
+    addresses: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        resolved_raw = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            resolved = ipaddress.ip_address(resolved_raw)
+        except ValueError:
+            continue
+        if _is_blocked_ip(resolved):
+            raise UrlValidationError("Local or private network links aren't allowed.")
+        addresses.append(resolved_raw)
+    if not addresses:
+        raise UrlValidationError("Couldn't find that website. Check the link and try again.")
+    result = tuple(addresses)
+    with _dns_cache_lock:
+        _dns_cache[host] = (now + _DNS_CACHE_TTL_SECONDS, result)
+        _dns_cache.move_to_end(host)
+        while len(_dns_cache) > _DNS_CACHE_MAX_ENTRIES:
+            _dns_cache.popitem(last=False)
+    return result
 
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -127,23 +182,7 @@ def validate_media_url(raw: str, *, resolve_dns: bool = True) -> str:
 
     if resolve_dns:
         port = parsed.port or (443 if scheme == "https" else 80)
-        try:
-            infos = socket.getaddrinfo(host_clean, port, type=socket.SOCK_STREAM)
-        except (socket.gaierror, UnicodeError) as exc:
-            raise UrlValidationError(
-                "Couldn't find that website. Check the link or your server's internet connection."
-            ) from exc
-        if not infos:
-            raise UrlValidationError("Couldn't find that website. Check the link and try again.")
-        for info in infos:
-            sockaddr = info[4]
-            resolved_raw = str(sockaddr[0]).split("%", 1)[0]
-            try:
-                resolved = ipaddress.ip_address(resolved_raw)
-            except ValueError:
-                continue
-            if _is_blocked_ip(resolved):
-                raise UrlValidationError("Local or private network links aren't allowed.")
+        _resolve_public_addresses(host_clean, port)
 
     return candidate
 

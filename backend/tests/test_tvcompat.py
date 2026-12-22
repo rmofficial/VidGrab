@@ -172,6 +172,40 @@ def test_build_ffmpeg_command_transcode_video_and_audio(tmp_path):
     assert cmd[-3:] == ["-f", "mp4", str(output)]
 
 
+def test_build_ffmpeg_command_transcode_keeps_compatible_audio_copy(tmp_path):
+    source = tmp_path / "in.webm"
+    output = tmp_path / "out.mp4"
+    streams = MediaStreams(
+        video_codec="vp9",
+        pix_fmt="yuv420p",
+        audio_codec="aac",
+        audio_profile="LC",
+        audio_channels=2,
+        width=3840,
+        height=2160,
+    )
+    cmd = build_ffmpeg_command("ffmpeg", source, output, streams)
+    joined = " ".join(cmd)
+    assert "-c:v libx264" in joined
+    assert "-c:a copy" in joined
+    assert "-c:a aac" not in joined
+    # 4K sources use the faster x264 preset, and even dimensions skip the scale filter.
+    assert "-preset superfast" in joined
+    assert "-crf 23" in joined
+    assert "-vf" not in cmd
+
+
+def test_build_ffmpeg_command_keeps_scale_filter_for_odd_or_unknown_dimensions(tmp_path):
+    source = tmp_path / "in.webm"
+    output = tmp_path / "out.mp4"
+    streams = MediaStreams(video_codec="vp9", pix_fmt="yuv420p", width=1921, height=1080)
+    cmd = build_ffmpeg_command("ffmpeg", source, output, streams)
+    assert "-vf" in cmd
+    assert "scale=trunc(iw/2)*2:trunc(ih/2)*2" in cmd
+    assert "-preset" in cmd and cmd[cmd.index("-preset") + 1] == "veryfast"
+    assert "-crf" in cmd and cmd[cmd.index("-crf") + 1] == "22"
+
+
 def test_build_ffmpeg_command_remux_copies_streams(tmp_path):
     source = tmp_path / "in.mov"
     output = tmp_path / "out.mp4"
@@ -273,6 +307,28 @@ def test_ensure_universal_mp4_transcode_mode(tmp_path):
     assert args[args.index("-c:v") + 1] == "libx264"
     assert args[args.index("-c:a") + 1] == "aac"
     assert args[-1].endswith(".tv-tmp.mp4")
+
+
+def test_ensure_universal_mp4_transcode_keeps_compatible_audio_copied(tmp_path):
+    # Only the video stream is incompatible (VP9); AAC-LC stereo audio is ready
+    # for MP4, so it must be stream-copied instead of re-encoded.
+    ffprobe = _fake_ffprobe(tmp_path, _probe_payload(video="vp9", audio="aac"))
+    log = tmp_path / "args.json"
+    ffmpeg = _fake_ffmpeg(tmp_path, log=log)
+    source = tmp_path / "media.webm"
+    source.write_bytes(b"webm-data")
+    target = tmp_path / "Final.mp4"
+    mode = ensure_universal_mp4(
+        object(),
+        source,
+        target,
+        ffmpeg_override=ffmpeg,
+        ffprobe_override=ffprobe,
+    )
+    assert mode == "transcode"
+    args = json.loads(log.read_text(encoding="utf-8"))
+    assert args[args.index("-c:v") + 1] == "libx264"
+    assert args[args.index("-c:a") + 1] == "copy"
 
 
 def test_ensure_universal_mp4_failure_keeps_source_and_cleans_temp(tmp_path):

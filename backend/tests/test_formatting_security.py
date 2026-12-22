@@ -18,6 +18,7 @@ from app.security import (
     UrlValidationError,
     api_key_matches,
     build_download_filename,
+    clear_dns_cache,
     extract_url,
     sanitize_filename,
     validate_media_url,
@@ -168,6 +169,41 @@ def test_validate_media_url_accepts_public_dns_resolution(monkeypatch):
 
     monkeypatch.setattr("app.security.socket.getaddrinfo", fake_getaddrinfo)
     assert validate_media_url("https://video.example.com/watch?v=1") == "https://video.example.com/watch?v=1"
+
+
+def test_validate_media_url_caches_public_dns_resolution(monkeypatch):
+    clear_dns_cache()
+    calls: list[str] = []
+
+    def fake_getaddrinfo(host, port, type=None):  # noqa: A002
+        calls.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("142.250.72.14", port or 443))]
+
+    monkeypatch.setattr("app.security.socket.getaddrinfo", fake_getaddrinfo)
+    try:
+        assert validate_media_url("https://cached.example.com/watch?v=1") == "https://cached.example.com/watch?v=1"
+        assert validate_media_url("https://cached.example.com/watch?v=2") == "https://cached.example.com/watch?v=2"
+        assert calls == ["cached.example.com"]
+    finally:
+        clear_dns_cache()
+
+
+def test_validate_media_url_never_caches_private_dns_answers(monkeypatch):
+    clear_dns_cache()
+    calls: list[str] = []
+
+    def fake_getaddrinfo(host, port, type=None):  # noqa: A002
+        calls.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.0.20", port or 443))]
+
+    monkeypatch.setattr("app.security.socket.getaddrinfo", fake_getaddrinfo)
+    try:
+        for _ in range(2):
+            with pytest.raises(UrlValidationError, match="Local or private"):
+                validate_media_url("https://rebind-cache.example.com/video")
+        assert len(calls) == 2
+    finally:
+        clear_dns_cache()
 
 
 def test_api_key_matches():

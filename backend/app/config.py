@@ -53,7 +53,7 @@ def _env_int_clamped(name: str, default: int, minimum: int, maximum: int) -> int
 @dataclass
 class Settings:
     app_name: str = "VidGrab API"
-    version: str = "1.4.15"
+    version: str = "1.4.16"
     data_dir: Path = field(default_factory=lambda: BACKEND_ROOT / "data")
     api_key: str = ""
     cors_origins: list[str] = field(default_factory=lambda: ["*"])
@@ -68,6 +68,9 @@ class Settings:
     max_concurrent_downloads: int = 3
     max_concurrent_analyses: int = 4
     fragment_downloads: int = 8
+    # Backend-side direct HTTP(S) streams use the parallel Range downloader
+    # (disable with VIDGRAB_PARALLEL_HTTP=0 to force yt-dlp's single stream).
+    parallel_http_downloads: bool = True
     # Keep yt-dlp's inner retry budget short so a dead connection surfaces
     # quickly; JobManager owns the longer resume window with short, capped
     # backoff and an immediate wake-up when Android reports the network is back.
@@ -178,6 +181,10 @@ class Settings:
             max_concurrent_downloads=_env_int_clamped("VIDGRAB_MAX_CONCURRENT_DOWNLOADS", 3, 1, 16),
             max_concurrent_analyses=_env_int_clamped("VIDGRAB_MAX_CONCURRENT_ANALYSES", 4, 1, 16),
             fragment_downloads=_env_int_clamped("VIDGRAB_FRAGMENT_DOWNLOADS", 8, 1, 16),
+            parallel_http_downloads=(
+                _env_str("VIDGRAB_PARALLEL_HTTP", "1").lower()
+                not in {"0", "false", "no", "off"}
+            ),
             download_retries=_env_int_clamped("VIDGRAB_DOWNLOAD_RETRIES", 3, 0, 20),
             download_fragment_retries=_env_int_clamped("VIDGRAB_DOWNLOAD_FRAGMENT_RETRIES", 3, 0, 20),
             download_socket_timeout=_env_int_clamped("VIDGRAB_DOWNLOAD_SOCKET_TIMEOUT", 15, 5, 300),
