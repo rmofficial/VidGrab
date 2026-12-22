@@ -4404,9 +4404,20 @@ html[data-theme="light"] .option-download.is-selected {
   background: var(--gradient);
 }
 
-html[data-theme="light"] .quick-pick,
-html[data-theme="light"] .format-tab {
+/* Keep active states on the accent gradient in light theme too; otherwise
+   this white override wins over .format-tab.is-active (white text on white). */
+html[data-theme="light"] .quick-pick:not(.is-active),
+html[data-theme="light"] .format-tab:not(.is-active) {
   background: linear-gradient(180deg, #FFFFFF, #FBFAFE);
+}
+
+html[data-theme="light"] .format-tab.is-active {
+  background: var(--gradient);
+  color: #fff;
+}
+
+html[data-theme="light"] .quick-pick.is-active {
+  background: var(--option-selected-bg);
 }
 
 /* ------------------------------------------------------- responsive tuning */
