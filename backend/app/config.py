@@ -53,7 +53,7 @@ def _env_int_clamped(name: str, default: int, minimum: int, maximum: int) -> int
 @dataclass
 class Settings:
     app_name: str = "VidGrab API"
-    version: str = "1.4.16"
+    version: str = "1.4.17"
     data_dir: Path = field(default_factory=lambda: BACKEND_ROOT / "data")
     api_key: str = ""
     cors_origins: list[str] = field(default_factory=lambda: ["*"])
