@@ -827,7 +827,7 @@ def test_analysis_expires_and_asks_for_refresh(tmp_path, monkeypatch):
 def test_health_reports_analysis_cache_setting(tmp_path, monkeypatch):
     with make_client(tmp_path, monkeypatch) as (client, _app):
         data = client.get("/api/v1/health").json()
-        assert data["version"] == "1.4.16"
+        assert data["version"] == "1.4.18"
         assert data["analysis_cache_seconds"] == 900
         assert data["analysis_cache_max_entries"] == 512
 
@@ -957,7 +957,7 @@ def test_json_responses_use_gzip_but_file_downloads_do_not(tmp_path, monkeypatch
 # ------------------------------------------------------------ speed & large files
 def test_settings_defaults_favor_fast_metadata_and_large_downloads(tmp_path):
     settings = Settings(data_dir=tmp_path / "data")
-    assert settings.version == "1.4.16"
+    assert settings.version == "1.4.18"
     assert settings.analysis_cache_seconds == 900
     assert settings.analysis_cache_max_entries == 512
     assert settings.analyze_socket_timeout == 12

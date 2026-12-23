@@ -402,5 +402,98 @@ def test_fetch_cache_can_be_bypassed_for_fresh_signed_urls(monkeypatch):
     assert counter["n"] == 2
 
 
+def test_resolve_hls_master_playlist_returns_variant_media_playlist(monkeypatch):
+    master_url = "https://em-h.phncdn.com/hls/1080/master.m3u8?token=1"
+    variant_url = "https://em-h.phncdn.com/hls/1080/index-v1-a1.m3u8?token=1"
+    playlist = (
+        "#EXTM3U\n"
+        '#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=8132893,RESOLUTION=1920x1080\n'
+        "index-v1-a1.m3u8?token=1\n"
+    )
+
+    def fake_open(request, *, timeout, proxy):
+        assert request.full_url == master_url
+        return _FakeResponse(playlist, master_url)
+
+    monkeypatch.setattr(pornhub, "_open_url", fake_open)
+    resolved = pornhub._resolve_hls_media_url(
+        master_url, host="fr.pornhub.org", page_url=PH_URL, timeout=5, proxy=None
+    )
+    assert resolved == variant_url
+
+
+def test_resolve_hls_media_playlist_returns_itself(monkeypatch):
+    media_url = "https://em-h.phncdn.com/hls/1080/index-v1-a1.m3u8?token=1"
+    playlist = (
+        "#EXTM3U\n"
+        "#EXT-X-TARGETDURATION:17\n"
+        "#EXTINF:8.533,\n"
+        "seg-1-v1-a1.ts?token=1\n"
+        "#EXT-X-ENDLIST\n"
+    )
+    monkeypatch.setattr(
+        pornhub, "_open_url", lambda request, *, timeout, proxy: _FakeResponse(playlist, media_url)
+    )
+    resolved = pornhub._resolve_hls_media_url(
+        media_url, host="fr.pornhub.org", page_url=PH_URL, timeout=5, proxy=None
+    )
+    assert resolved == media_url
+
+
+def test_fetch_resolves_hls_masters_when_only_hls_formats_exist(monkeypatch):
+    master_1080 = "https://em-h.phncdn.com/hls/1080/master.m3u8?token=1"
+    master_720 = "https://em-h.phncdn.com/hls/720/master.m3u8?token=1"
+    media_1080 = "https://em-h.phncdn.com/hls/1080/index-v1-a1.m3u8?token=1"
+    media_720 = "https://em-h.phncdn.com/hls/720/index-v1-a1.m3u8?token=1"
+    flashvars = _flashvars(
+        mediaDefinitions=[
+            {"format": "hls", "videoUrl": master_1080, "height": 1080, "width": 1920},
+            {"format": "hls", "videoUrl": master_720, "height": 720, "width": 1280},
+        ]
+    )
+    variant_playlist = (
+        "#EXTM3U\n"
+        '#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=4000000,RESOLUTION=1280x720\n'
+        "index-v1-a1.m3u8?token=1\n"
+    )
+    seen = []
+
+    def fake_open(request, *, timeout, proxy):
+        url = request.full_url
+        seen.append(url)
+        if url.startswith("https://fr.pornhub.org/view_video.php"):
+            return _FakeResponse(_page_html(flashvars), url)
+        if url == master_1080 or url == master_720:
+            return _FakeResponse(variant_playlist, url)
+        raise AssertionError(f"Unexpected request: {url}")
+
+    monkeypatch.setattr(pornhub, "_open_url", fake_open)
+    info = fetch_pornhub_fast_info(PH_URL, timeout=5, use_cache=False)
+    formats = info["formats"]
+    assert [(fmt["height"], fmt["protocol"]) for fmt in formats] == [
+        (1080, "m3u8_native"),
+        (720, "m3u8_native"),
+    ]
+    assert [fmt["url"] for fmt in formats] == [media_1080, media_720]
+    assert all("master.m3u8" not in fmt["url"] for fmt in formats)
+    assert master_1080 in seen and master_720 in seen
+
+
+def test_fetch_www_pornhub_com_falls_back_to_fr_pornhub_org(monkeypatch):
+    calls = []
+
+    def fake_open(request, *, timeout, proxy):
+        calls.append(request.full_url)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(pornhub, "_open_url", fake_open)
+    with pytest.raises(PornhubFastError):
+        fetch_pornhub_fast_info(
+            "https://www.pornhub.com/view_video.php?viewkey=648719015", timeout=5
+        )
+    assert calls[0].startswith("https://www.pornhub.com/")
+    assert calls[1].startswith("https://fr.pornhub.org/")
+
+
 def test_fetch_non_pornhub_url_returns_none():
     assert fetch_pornhub_fast_info("https://example.com/watch?v=1") is None

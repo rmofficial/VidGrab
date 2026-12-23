@@ -156,8 +156,8 @@
   // ------------------------------------------------------------- native bridge
   let appInfo = {
     name: 'VidGrab',
-    version: '1.4.17',
-    versionCode: 23,
+    version: '1.4.18',
+    versionCode: 25,
     defaultBackendUrl: FALLBACK_BACKEND,
     downloadsFolder: 'Downloads/VidGrab',
   };
@@ -3319,7 +3319,7 @@
 
   function updateAboutInfo() {
     if (els.aboutVersion) {
-      const version = appInfo.version || '1.4.17';
+      const version = appInfo.version || '1.4.18';
       els.aboutVersion.textContent = 'Version ' + version + (native.available ? '' : ' · web preview');
     }
   }

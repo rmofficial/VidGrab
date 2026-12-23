@@ -28,7 +28,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit, urlunsplit
 
 from .errors import (
     PORNHUB_BLOCKED_MESSAGE,
@@ -90,6 +90,7 @@ _BLOCK_NEEDLES = (
 
 _MAX_HTML_BYTES = 4 * 1024 * 1024
 _MAX_JSON_BYTES = 1024 * 1024
+_MAX_PLAYLIST_BYTES = 512 * 1024
 _CACHE_TTL_SECONDS = 120.0
 _CACHE_MAX_ENTRIES = 32
 
@@ -177,7 +178,11 @@ def is_pornhub_url(url: str) -> bool:
 
 def _candidate_hosts(target: PornhubTarget) -> list[str]:
     hosts = [target.host]
-    if not target.host.startswith("fr."):
+    if target.domain == "pornhub.com":
+        # The .com domain is commonly blocked even when the .org mirror works,
+        # so keep the known-good French .org host as the alternate.
+        hosts.append("fr.pornhub.org")
+    elif not target.host.startswith("fr."):
         hosts.append(f"fr.{target.domain}")
     else:
         hosts.append(f"www.{target.domain}")
@@ -620,6 +625,66 @@ def _head_content_length(url: str, *, host: str, timeout: float, proxy: str | No
         return None
 
 
+def _resolve_hls_media_url(
+    url: str,
+    *,
+    host: str,
+    page_url: str,
+    timeout: float,
+    proxy: str | None,
+) -> str | None:
+    """Resolve an HLS playlist URL to a media playlist yt-dlp can download.
+
+    PornHub's ``mediaDefinitions`` point at a per-quality ``master.m3u8``
+    playlist. yt-dlp's native HLS downloader expects a media playlist with
+    ``#EXTINF`` fragment entries; given a master playlist it downloads the
+    variant playlist itself as the only "fragment", producing a tiny m3u8 text
+    file named ``.mp4`` instead of video. In that case FFmpeg/ffprobe then
+    fails with "Invalid data found when processing input", which used to
+    surface as the generic "couldn't merge or convert" download error.
+    """
+    request = urllib.request.Request(
+        url,
+        headers=_media_headers(host, page_url=page_url),
+        method="GET",
+    )
+    with _open_url(request, timeout=timeout, proxy=proxy) as response:
+        final_url = str(
+            response.geturl() if hasattr(response, "geturl") else url
+        )
+        raw = response.read(_MAX_PLAYLIST_BYTES)
+    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+    lines = [line.strip() for line in text.splitlines()]
+    if not lines or not lines[0].startswith("#EXTM3U"):
+        return None
+    is_master = any(line.startswith("#EXT-X-STREAM-INF") for line in lines)
+    if not is_master:
+        if any(
+            line.startswith("#EXTINF") or line.startswith("#EXT-X-TARGETDURATION")
+            for line in lines
+        ):
+            return final_url or url
+        return None
+
+    best_bandwidth = -1.0
+    best_url: str | None = None
+    pending_bandwidth: float | None = None
+    for line in lines:
+        if line.startswith("#EXT-X-STREAM-INF"):
+            match = re.search(r"BANDWIDTH=(\d+)", line)
+            pending_bandwidth = float(match.group(1)) if match else 0.0
+            continue
+        if not line or line.startswith("#"):
+            continue
+        if pending_bandwidth is not None:
+            candidate = urljoin(final_url or url, line)
+            if pending_bandwidth > best_bandwidth:
+                best_bandwidth = pending_bandwidth
+                best_url = candidate
+            pending_bandwidth = None
+    return best_url
+
+
 def _resolve_formats(
     media_defs: list[dict[str, Any]],
     *,
@@ -732,8 +797,46 @@ def _resolve_formats(
                 if size:
                     entry["filesize"] = size
 
+    # Prefer direct progressive MP4s; keep HLS as a fallback when no MP4
+    # resolution exists. formats.py also de-duplicates equal qualities.
+    seen_heights = {height for height, _entry in direct_entries if height}
+    pending_hls = [
+        (index, item)
+        for index, item in enumerate(hls)
+        if not item["height"] or item["height"] not in seen_heights
+    ]
+    resolved_hls: dict[int, str | None] = {}
+    if pending_hls:
+        # HLS entries only need a network round-trip when they can actually be
+        # shown (i.e. no direct MP4 already covers that resolution).
+        playlist_timeout = max(2.0, min(float(timeout), 8.0))
+        with ThreadPoolExecutor(max_workers=min(4, len(pending_hls))) as pool:
+            futures = {
+                pool.submit(
+                    _resolve_hls_media_url,
+                    item["url"],
+                    host=host,
+                    page_url=target.page_url,
+                    timeout=playlist_timeout,
+                    proxy=proxy,
+                ): index
+                for index, item in pending_hls
+            }
+            for future, index in futures.items():
+                try:
+                    resolved_hls[index] = future.result()
+                except Exception as exc:
+                    logger.info(
+                        "PornHub HLS playlist could not be resolved: %s",
+                        type(exc).__name__,
+                    )
+                    resolved_hls[index] = None
+
     hls_entries: list[tuple[int, dict[str, Any]]] = []
-    for index, item in enumerate(hls):
+    for index, item in pending_hls:
+        media_url = resolved_hls.get(index)
+        if not media_url:
+            continue
         height = item["height"]
         tag = str(height) if height else f"src{index + 1}"
         hls_entries.append(
@@ -741,7 +844,7 @@ def _resolve_formats(
                 height or 0,
                 _format_entry(
                     format_id=f"{PORNHUB_FAST_FORMAT_PREFIX}hls_{tag}",
-                    url=item["url"],
+                    url=media_url,
                     host=host,
                     page_url=target.page_url,
                     protocol="m3u8_native",
@@ -752,15 +855,12 @@ def _resolve_formats(
             )
         )
 
-    # Prefer direct progressive MP4s; keep HLS as a fallback when no MP4
-    # resolution exists. formats.py also de-duplicates equal qualities.
     formats: list[dict[str, Any]] = []
-    seen_heights = {height for height, _entry in direct_entries if height}
-    for height, entry in sorted(direct_entries, key=lambda pair: pair[0], reverse=True):
+    for _height, entry in sorted(
+        direct_entries, key=lambda pair: pair[0], reverse=True
+    ):
         formats.append(entry)
-    for height, entry in sorted(hls_entries, key=lambda pair: pair[0], reverse=True):
-        if height and height in seen_heights:
-            continue
+    for _height, entry in sorted(hls_entries, key=lambda pair: pair[0], reverse=True):
         formats.append(entry)
 
     if not formats:
