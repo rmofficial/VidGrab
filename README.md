@@ -3,8 +3,8 @@
 **A self-contained Android video downloader — pick the exact format, quality and size, then download with pause/resume, multi-connection speed and a built-in offline backend.**
 
 - **Repository:** https://github.com/rmofficial/VidGrab
-- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.17
-- **Version:** `1.4.17` (`versionCode 24`) · Package `com.vidgrab.app`
+- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.18
+- **Version:** `1.4.18` (`versionCode 25`) · Package `com.vidgrab.app`
 - **Platform:** Android 8.0+ (API 26+) · `arm64-v8a`
 - **Developer:** Rahul Mandal · [github.com/rmofficial](https://github.com/rmofficial)
 
@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.17** is the current release. It fixes active format-tab and quick-pick readability in the light theme (the selected tab now keeps its accent gradient and white text instead of a conflicting white background). Everything from v1.4.16 remains unchanged. See [Release History](#16-release-history).
+> **Version 1.4.18** is the current release. It fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available: HLS master playlists are now resolved to media playlists before downloading, and `www.pornhub.com` links fall back to `fr.pornhub.org`. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
 
 ---
 
@@ -241,7 +241,7 @@ VidGrab/
 ├── README.md                         # This document
 ├── README.v12.bak                    # Legacy README backup (historical)
 ├── .gitignore                        # Excludes build outputs, signing keys, secrets
-├── VidGrab-1.4.17-release.apk        # Signed release APK (local build output, not committed)
+├── VidGrab-1.4.18-release.apk        # Signed release APK (local build output, not committed)
 ├── android/
 │   ├── app/
 │   │   ├── build.gradle.kts          # App config, signing, Chaquopy setup
@@ -536,7 +536,7 @@ All settings are optional. Defaults below reflect `backend/app/config.py`; copy 
 
 - The embedded server always listens on `127.0.0.1:8000` and uses the built-in defaults. No server URL, API key or backend configuration UI is exposed in the app.
 - For development, a different backend URL can be baked in at build time with `-Pvidgrab.backendUrl=...` (see [Build from Source](#10-build-from-source)).
-- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.17`.
+- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.18`.
 
 ### 7.4 Optional cookies (own/authorized content only)
 
@@ -562,21 +562,21 @@ Never share or commit your cookies file. Only use it for content you own or are 
 
 | Property | Value |
 |---|---|
-| File | `VidGrab-1.4.17-release.apk` |
-| Size | **60,686,152 bytes** (~57.9 MiB) |
-| SHA-256 | `d3727d27c429a7cab1d43405c94eff2b95affa13bce31e605b5262b1464fa94a` |
+| File | `VidGrab-1.4.18-release.apk` |
+| Size | **60,688,134 bytes** (~57.9 MiB) |
+| SHA-256 | `971fafc8cd5f76bc9311d7205c2e1cdef878043f48ca5ef4a0694120335db694` |
 | Package | `com.vidgrab.app` |
-| Version | `1.4.17` (`versionCode 24`) |
+| Version | `1.4.18` (`versionCode 25`) |
 | Min / Target SDK | 26 / 36 |
 | ABI | `arm64-v8a` |
 | Signature | APK Signature Scheme v2 + v3 |
 | Signing certificate SHA-256 | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` |
 
-Download the APK from the [v1.4.17 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.17) or build it yourself. Verify the checksum before installing:
+Download the APK from the [v1.4.18 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.18) or build it yourself. Verify the checksum before installing:
 
 ```bash
-sha256sum VidGrab-1.4.17-release.apk
-# Expected: d3727d27c429a7cab1d43405c94eff2b95affa13bce31e605b5262b1464fa94a
+sha256sum VidGrab-1.4.18-release.apk
+# Expected: 971fafc8cd5f76bc9311d7205c2e1cdef878043f48ca5ef4a0694120335db694
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -590,9 +590,9 @@ An `.idsig` file from a build is not required for installation and can be ignore
 
 ### 8.3 Installation steps
 
-1. Copy the APK to the phone and tap it (or run `adb install -r VidGrab-1.4.17-release.apk`). Allow "Install unknown apps" if prompted.
+1. Copy the APK to the phone and tap it (or run `adb install -r VidGrab-1.4.18-release.apk`). Allow "Install unknown apps" if prompted.
 2. Open VidGrab. The first launch can take a few seconds while the WebView initializes and FFmpeg is extracted. The health pill shows "Starting server…" and then "Online".
-3. Confirm **Settings → About VidGrab** shows Version `1.4.17` and a connected server with FFmpeg ready.
+3. Confirm **Settings → About VidGrab** shows Version `1.4.18` and a connected server with FFmpeg ready.
 4. Paste or share a public video link, choose a format option, and tap **Download**. The file is saved to `Downloads/VidGrab/`.
 
 ### 8.4 Permissions
@@ -608,7 +608,7 @@ An `.idsig` file from a build is not required for installation and can be ignore
 The build environment has no adb, physical device or emulator. After installing, confirm:
 
 - [ ] The health pill reaches "Online" within a few seconds.
-- [ ] **Settings → About** shows Version `1.4.17`; there is no App updates card or updater option.
+- [ ] **Settings → About** shows Version `1.4.18`; there is no App updates card or updater option.
 - [ ] Each result option shows one **Download** button beside its numeric size; no External button exists anywhere.
 - [ ] Dark/Light theme switching is instant and the layout remains readable.
 - [ ] An Instagram public reel/post analyzes quickly and shows MP4 + MP3 options.
@@ -703,7 +703,7 @@ cd android
   keyPassword=your-key-password
   ```
 
-- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.17 APK verifies with v2 + v3.
+- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.18 APK verifies with v2 + v3.
 - **Never commit** `keystore.properties`, `*.jks` / `*.keystore`, `.env`, cookies files or API keys. They are listed in `.gitignore`.
 - The repository's existing keystore is a development key for personal testing/sideloading. For a Play Store or long-term public release, generate your own keystore and keep it backed up securely.
 
@@ -731,7 +731,7 @@ Verification:
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/health
-# Expect version "1.4.17", embedded false (standalone), ffmpeg_available true, etc.
+# Expect version "1.4.18", embedded false (standalone), ffmpeg_available true, etc.
 ```
 
 API documentation page: `http://127.0.0.1:8000/docs`.
@@ -781,15 +781,15 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 
 - `node --check android/app/src/main/assets/www/js/app.js`
 - HTML checks: no duplicate IDs, no nested buttons.
-- CSS checks: balanced braces (at v1.4.17), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView).
+- CSS checks: balanced braces (at v1.4.18), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView).
 
-### 11.3 Release verification (v1.4.17)
+### 11.3 Release verification (v1.4.18)
 
-- Release build: `./gradlew :app:assembleRelease --console=plain` → **BUILD SUCCESSFUL**.
+- Release build: GitHub Actions `release-build.yml` → **success**.
 - `apksigner verify`: signed with certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` (v2 + v3 schemes enabled).
-- Package metadata: `versionCode 24`, `versionName 1.4.17`, `com.vidgrab.app`, minSdk 26, targetSdk 36, `arm64-v8a`.
-- APK inspection confirmed backend version `1.4.17` in the packaged sources and the light-theme active-tab CSS fix present in the bundled frontend.
-- Bundled frontend contains the live-speed UI and version `1.4.17`.
+- Package metadata: `versionCode 25`, `versionName 1.4.18`, `com.vidgrab.app`, minSdk 26, targetSdk 36, `arm64-v8a`.
+- APK inspection confirmed backend version `1.4.18` in the packaged sources and the PornHub HLS playlist fix present in the bundled backend.
+- Bundled frontend contains the live-speed UI and version `1.4.18`.
 
 ### 11.4 Not verified in the build environment
 
@@ -877,6 +877,13 @@ The software is provided "as is", without warranty of any kind, express or impli
 ---
 
 ## 16. Release History
+
+### v1.4.18 — `versionCode 25`
+- Fixed PornHub downloads failing with “VidGrab couldn't merge or convert this file” when PornHub only exposed HLS formats: the fast path now resolves each HLS `master.m3u8` playlist to its variant media playlist before handing it to yt-dlp, instead of saving playlist text as an `.mp4`.
+- `www.pornhub.com` links now fall back to the working `fr.pornhub.org` mirror when the `.com` domain is blocked.
+- Added regression tests for HLS playlist resolution and `.com` host fallback.
+- Retained everything from v1.4.17 and earlier.
+- Tests: **217 passed**.
 
 ### v1.4.17 — `versionCode 24`
 - Fixed active format-tab text being invisible in the light theme: the light-theme white background override now applies only to inactive tabs/quick picks, while active ones keep the accent gradient and white text.
