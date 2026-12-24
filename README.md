@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.18** is the current release. It fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available: HLS master playlists are now resolved to media playlists before downloading, and `www.pornhub.com` links fall back to `fr.pornhub.org`. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
+> **Version 1.4.18** is the current release. It fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available, and adds live conversion progress (percentage + speed) with a faster quality-preserving universal converter. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
 
 ---
 
@@ -97,7 +97,7 @@ Every video download is delivered as an MP4 playable on phones, desktop players,
 - **AAC-LC** audio, mono/stereo.
 - `moov` atom at the front (`-movflags +faststart`).
 
-Compatible streams are stream-copied (remuxed) without re-encoding. If only one stream is incompatible, only that stream is re-encoded (`backend/app/tvcompat.py`): a VP9/AV1 video can be converted to H.264 while its already-compatible AAC-LC stereo audio is copied untouched. Conversion targets H.264 Main profile with CRF 23 and preset `superfast` for 1440p+ sources (4K/2K) or CRF 22 with `veryfast` below that; the pixel-dimension scale filter is only added for odd or unknown dimensions.
+Compatible streams are stream-copied (remuxed) without re-encoding. Full-range `yuvj420p` H.264 is accepted as compatible and remuxed bit-for-bit instead of being re-encoded. If only one stream is incompatible, only that stream is re-encoded (`backend/app/tvcompat.py`): a VP9/AV1 video can be converted to H.264 while its already-compatible AAC-LC stereo audio is copied untouched. Conversion targets H.264 Main profile with CRF 21 and preset `superfast` for sources below 1440p or CRF 22 with `superfast` for 1440p+ sources (4K/2K); the pixel-dimension scale filter is only added for odd or unknown dimensions. FFmpeg `-progress pipe:1` is parsed live so the job snapshot reports `conversion_percent`, `conversion_speed` and a stage with the percentage; the Downloads card and notification show conversion progress instead of a static 99%.
 
 ### 2.5 Fast analysis, previews and caching
 
@@ -208,7 +208,7 @@ These features were deliberately removed and are not part of the app:
 1. The user pastes, types or shares a link. The app calls `POST /api/v1/analyze`.
 2. The backend checks its URL cache. On a miss, yt-dlp extracts metadata and format options; the backend returns a preview (`analysis_id`, 30-minute TTL) with format groups and selectable options.
 3. The user taps the **Download** button beside a format option. The app sends only `{analysis_id, option_id}` to `POST /api/v1/download`.
-4. The backend validates the option, creates a background job (`job_id`), and starts downloading with yt-dlp (parallel multi-connection HTTP Range fetch for direct files, 8 fragments for segmented sources, 32 MB fallback chunks, retries, resumable `.part` + `.part.segments`). The app polls job status (stages, progress, speed, ETA).
+4. The backend validates the option, creates a background job (`job_id`), and starts downloading with yt-dlp (parallel multi-connection HTTP Range fetch for direct files, 8 fragments for segmented sources, 32 MB fallback chunks, retries, resumable `.part` + `.part.segments`). The app polls job status (stages, progress, conversion progress, speed, ETA).
 5. When video processing is needed, `tvcompat.py` verifies streams with FFprobe and remuxes/transcodes to universal H.264/AAC MP4, re-encoding only incompatible streams.
 6. When the job is `ready`, the app queues a device-side save via `DownloadService`. The service streams `/api/v1/jobs/{job_id}/file`, which supports HTTP Range.
 7. `DownloadService` downloads into a private `.part` file — using the multi-connection segmented engine when possible — with progress persisted by `DownloadStore`.
@@ -376,7 +376,7 @@ Each segment is at least 512 KiB long (the segment count is capped so no segment
 ### 5.6 Speed and ETA
 
 - **Device engine:** a shared `SpeedMeter` class computes EWMA-smoothed bytes/second and remaining ETA for both single-stream and segmented downloads. Values are exposed through `getDownloadInfo` (`speedBps`, `etaSeconds`), shown in the save-phase UI as e.g. `2.4 MB/s · 12s left`, and reset to zero/unknown when paused, retrying, completed or cancelled.
-- **Backend:** `_ProgressState` smooths yt-dlp's reported speed with a 70/30 EMA and calculates ETA from remaining bytes. The parallel HTTP downloader reports aggregated multi-connection speed/ETA every 200 ms. Values are included in every job snapshot as `speed_bps` and `eta_seconds`.
+- **Backend:** `_ProgressState` smooths yt-dlp's reported speed with a 70/30 EMA and calculates ETA from remaining bytes. The parallel HTTP downloader reports aggregated multi-connection speed/ETA every 200 ms. FFmpeg conversion emits `-progress pipe:1` blocks that are converted to `conversion_percent` and `conversion_speed` (reported in the job snapshot and stage text). Download values are included in every job snapshot as `speed_bps` and `eta_seconds`.
 - Save-phase polling runs every **500 ms**.
 
 ---
@@ -773,7 +773,7 @@ Test modules:
 | `tests/test_fast_http.py` | Parallel Range fetch correctness, sidecar resume, Range-ignored fallback, pause persistence, downloader selection hook |
 | `tests/test_instagram.py` | Instagram URL parsing, embed parser, cache, error handling |
 | `tests/test_pornhub.py` | PornHub URL/parser, media resolution, cache, error handling |
-| `tests/test_tvcompat.py` | Universal MP4 stream checks, remux/transcode decisions, per-stream audio copy, preset/CRF tuning, cancellation |
+| `tests/test_tvcompat.py` | Universal MP4 stream checks, remux/transcode decisions, per-stream audio copy, preset/CRF tuning, conversion progress parsing, cancellation |
 
 Test/dev dependencies are in `backend/requirements-dev.txt`.
 
@@ -881,9 +881,11 @@ The software is provided "as is", without warranty of any kind, express or impli
 ### v1.4.18 — `versionCode 25`
 - Fixed PornHub downloads failing with “VidGrab couldn't merge or convert this file” when PornHub only exposed HLS formats: the fast path now resolves each HLS `master.m3u8` playlist to its variant media playlist before handing it to yt-dlp, instead of saving playlist text as an `.mp4`.
 - `www.pornhub.com` links now fall back to the working `fr.pornhub.org` mirror when the `.com` domain is blocked.
-- Added regression tests for HLS playlist resolution and `.com` host fallback.
+- Added **live conversion progress**: FFmpeg `-progress pipe:1` output is parsed against the probed media duration to expose `conversion_percent` and `conversion_speed` in the job snapshot/stage; the Downloads card and notification show the real conversion percentage and speed instead of a static 99%.
+- **Faster conversion engine:** switched to `superfast` with quality-preserving CRF 21 (below 1440p) / CRF 22 (1440p+), accepted `yuvj420p` H.264 as compatible so it is remuxed bit-for-bit instead of re-encoded, and kept per-stream copying for compatible audio/video.
+- Added regression tests for HLS playlist resolution, `.com` host fallback, conversion progress parsing and live snapshot/UI updates.
 - Retained everything from v1.4.17 and earlier.
-- Tests: **217 passed**.
+- Tests: **221 passed**.
 
 ### v1.4.17 — `versionCode 24`
 - Fixed active format-tab text being invisible in the light theme: the light-theme white background override now applies only to inactive tabs/quick picks, while active ones keep the accent gradient and white text.

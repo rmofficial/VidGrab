@@ -16,6 +16,7 @@ codecs, pixel format and the moov position, so the checks are strict.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -25,20 +26,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+logger = logging.getLogger("vidgrab.tvcompat")
+
 # Keep the encoder fast enough for phone CPUs while preserving good quality.
-# 1440p+ sources (the default pick on 4K/2K pages) use the faster preset so
-# the single-pass conversion after 99% finishes sooner; smaller videos keep
-# the slightly better compressing preset.
-VIDEO_PRESET = "veryfast"
-VIDEO_CRF = 22
+# FFmpeg/libx264 itself is native C/assembly; the Python layer only monitors
+# progress. ``superfast`` is noticeably quicker than ``veryfast`` on phone
+# CPUs and the lower CRF keeps visual quality at least as good as before.
+VIDEO_PRESET = "superfast"
+VIDEO_CRF = 21
 VIDEO_PRESET_HIGH_RES = "superfast"
-VIDEO_CRF_HIGH_RES = 23
+VIDEO_CRF_HIGH_RES = 22
 HIGH_RES_MIN_HEIGHT = 1440
 VIDEO_PROFILE = "main"
 AUDIO_BITRATE = "192k"
 UNIVERSAL_EXT = "mp4"
 _PROBE_TIMEOUT_SECONDS = 30.0
 _FFMPEG_POLL_SECONDS = 0.12
+_PROGRESS_END_PERCENT = 99.9
 
 
 class TvCompatError(RuntimeError):
@@ -65,10 +69,14 @@ class MediaStreams:
     audio_codec: str = ""
     audio_profile: str = ""
     audio_channels: int | None = None
+    duration: float | None = None
 
     @property
     def video_ok(self) -> bool:
-        return self.video_codec == "h264" and self.pix_fmt == "yuv420p"
+        # Full-range 4:2:0 (yuvj420p) is still an 8-bit H.264 stream that every
+        # H.264 decoder plays; remuxing it preserves the original bitstream
+        # instead of needlessly re-encoding and degrading the picture.
+        return self.video_codec == "h264" and self.pix_fmt in {"yuv420p", "yuvj420p"}
 
     @property
     def audio_ok(self) -> bool:
@@ -123,6 +131,27 @@ def parse_probe_json(data: Any) -> MediaStreams:
             return None
         return parsed if parsed > 0 else None
 
+    def _positive_float(raw: dict[str, Any] | None, key: str) -> float | None:
+        if not raw:
+            return None
+        value = raw.get(key)
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed > 0 else None
+
+    format_info = data.get("format")
+    if not isinstance(format_info, dict):
+        format_info = {}
+    duration = (
+        _positive_float(format_info, "duration")
+        or _positive_float(video, "duration")
+        or _positive_float(audio, "duration")
+    )
+
     return MediaStreams(
         video_codec=_text(video, "codec_name").lower(),
         video_profile=_text(video, "profile"),
@@ -132,6 +161,7 @@ def parse_probe_json(data: Any) -> MediaStreams:
         audio_codec=_text(audio, "codec_name").lower(),
         audio_profile=_text(audio, "profile"),
         audio_channels=_int(audio, "channels"),
+        duration=duration,
     )
 
 
@@ -143,6 +173,7 @@ def ffprobe_command(ffprobe: str, path: Path) -> list[str]:
         "-print_format",
         "json",
         "-show_streams",
+        "-show_format",
         str(path),
     ]
 
@@ -236,6 +267,89 @@ def _needs_even_dimensions_scale(streams: MediaStreams) -> bool:
     return bool(width % 2 or height % 2)
 
 
+@dataclass(frozen=True)
+class ConversionProgress:
+    """Live progress of one FFmpeg pass (remux or transcode)."""
+
+    percent: float | None = None
+    speed: float | None = None
+    frame: int | None = None
+    fps: float | None = None
+    out_time_seconds: float | None = None
+    eta_seconds: int | None = None
+
+
+def _parse_out_time_seconds(block: dict[str, str]) -> float | None:
+    for key in ("out_time_us", "out_time_ms"):
+        raw = block.get(key)
+        if raw is None or raw == "N/A":
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if value >= 0:
+            # FFmpeg's out_time_ms has historically been microseconds too.
+            return value / 1_000_000.0
+    raw_time = (block.get("out_time") or "").strip()
+    if raw_time and raw_time != "N/A":
+        parts = raw_time.split(":")
+        if len(parts) == 3:
+            try:
+                return max(0.0, int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2]))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _parse_positive_float_value(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    text = str(raw).strip().lower().rstrip("x")
+    if not text or text in {"n/a", "nan"}:
+        return None
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def parse_ffmpeg_progress_block(
+    block: dict[str, str], duration: float | None
+) -> ConversionProgress:
+    """Turn one ``-progress pipe:1`` key/value block into UI-friendly progress."""
+    out_time = _parse_out_time_seconds(block)
+    speed = _parse_positive_float_value(block.get("speed"))
+    frame: int | None = None
+    try:
+        parsed_frame = int(str(block.get("frame", "")).strip())
+        if parsed_frame >= 0:
+            frame = parsed_frame
+    except (TypeError, ValueError):
+        frame = None
+    fps = _parse_positive_float_value(block.get("fps"))
+
+    percent: float | None = None
+    eta: int | None = None
+    if duration and duration > 0 and out_time is not None:
+        percent = max(0.0, min(_PROGRESS_END_PERCENT, (out_time / duration) * 100.0))
+        percent = round(percent, 2)
+        if speed and percent < _PROGRESS_END_PERCENT:
+            media_remaining = max(0.0, duration - out_time)
+            eta = max(0, int(round(media_remaining / speed)))
+        elif percent >= _PROGRESS_END_PERCENT:
+            eta = 0
+    return ConversionProgress(
+        percent=percent,
+        speed=speed,
+        frame=frame,
+        fps=fps,
+        out_time_seconds=out_time,
+        eta_seconds=eta,
+    )
+
+
 def build_ffmpeg_command(
     ffmpeg: str,
     source: Path,
@@ -265,6 +379,8 @@ def build_ffmpeg_command(
         "-loglevel",
         "error",
         "-nostdin",
+        "-progress",
+        "pipe:1",
         "-i",
         str(source),
         "-map",
@@ -358,6 +474,7 @@ def ensure_universal_mp4(
     target: Path,
     *,
     on_mode: Callable[[str], None] | None = None,
+    on_progress: Callable[[ConversionProgress], None] | None = None,
     cancel_event: threading.Event | None = None,
     pause_event: threading.Event | None = None,
     ffmpeg_override: str | None = None,
@@ -420,15 +537,62 @@ def ensure_universal_mp4(
         # mismatch keeps compatible audio copied instead of re-encoding it.
         force_transcode=False,
     )
+    duration = streams.duration
+
+    def report_progress(progress: ConversionProgress) -> None:
+        if on_progress is None:
+            return
+        try:
+            on_progress(progress)
+        except Exception:  # noqa: BLE001 - UI/status callbacks must never abort FFmpeg
+            logger.debug("Conversion progress callback failed", exc_info=True)
+
+    if on_progress is not None and duration:
+        report_progress(ConversionProgress(percent=0.0, eta_seconds=None))
+
     started = time.monotonic()
+    reader_thread: threading.Thread | None = None
     try:
         with error_log.open("wb") as err_handle:
             process = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=err_handle,
             )
+
+            def _drain_progress() -> None:
+                stream = process.stdout
+                if stream is None:
+                    return
+                block: dict[str, str] = {}
+                try:
+                    for raw_line in iter(stream.readline, b""):
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        key, sep, value = line.partition("=")
+                        if not sep:
+                            continue
+                        key = key.strip()
+                        block[key] = value.strip()
+                        if key == "progress":
+                            report_progress(parse_ffmpeg_progress_block(block, duration))
+                            block = {}
+                    if block:
+                        report_progress(parse_ffmpeg_progress_block(block, duration))
+                except Exception:  # noqa: BLE001 - closed pipe during cancel/kill
+                    pass
+                finally:
+                    try:
+                        stream.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            reader_thread = threading.Thread(
+                target=_drain_progress, name="vidgrab-ffmpeg-progress", daemon=True
+            )
+            reader_thread.start()
             try:
                 while True:
                     code = process.poll()
@@ -448,6 +612,9 @@ def ensure_universal_mp4(
                 if process.poll() is None:
                     _stop_process(process)
                 raise
+            finally:
+                if reader_thread is not None:
+                    reader_thread.join(timeout=2.0)
         if code != 0 or not temp_output.is_file() or temp_output.stat().st_size <= 0:
             try:
                 detail = error_log.read_text(encoding="utf-8", errors="replace").strip()
@@ -458,6 +625,14 @@ def ensure_universal_mp4(
         if target.exists():
             target.unlink()
         os.replace(temp_output, target)
+        if on_progress is not None:
+            report_progress(
+                ConversionProgress(
+                    percent=100.0,
+                    out_time_seconds=duration,
+                    eta_seconds=0,
+                )
+            )
     finally:
         _safe_unlink(temp_output)
         _safe_unlink(error_log)
@@ -468,6 +643,7 @@ def ensure_universal_mp4(
 
 
 __all__ = [
+    "ConversionProgress",
     "MediaStreams",
     "TvCompatCancelled",
     "TvCompatError",
@@ -479,6 +655,7 @@ __all__ = [
     "ffprobe_command",
     "is_universal_mp4",
     "mp4_has_faststart",
+    "parse_ffmpeg_progress_block",
     "parse_probe_json",
     "probe_media",
     "video_encode_tuning",

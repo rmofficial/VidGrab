@@ -10,6 +10,7 @@ import pytest
 
 from app import tvcompat
 from app.tvcompat import (
+    ConversionProgress,
     MediaStreams,
     TvCompatCancelled,
     TvCompatError,
@@ -19,6 +20,7 @@ from app.tvcompat import (
     ensure_universal_mp4,
     is_universal_mp4,
     mp4_has_faststart,
+    parse_ffmpeg_progress_block,
     parse_probe_json,
     probe_media,
 )
@@ -32,7 +34,7 @@ def _faststart_mp4_bytes() -> bytes:
     return _box(b"ftyp", b"isom") + _box(b"moov", b"meta") + _box(b"mdat", b"data")
 
 
-def _probe_payload(*, video="h264", pix_fmt="yuv420p", audio="aac", profile="LC", channels=2):
+def _probe_payload(*, video="h264", pix_fmt="yuv420p", audio="aac", profile="LC", channels=2, duration=None):
     streams = [
         {
             "codec_type": "video",
@@ -52,7 +54,10 @@ def _probe_payload(*, video="h264", pix_fmt="yuv420p", audio="aac", profile="LC"
                 "channels": channels,
             }
         )
-    return {"streams": streams}
+    payload = {"streams": streams}
+    if duration is not None:
+        payload["format"] = {"duration": str(duration)}
+    return payload
 
 
 def _write_tool(path: Path, body: str) -> str:
@@ -111,6 +116,8 @@ def test_stream_compatibility_checks():
     assert not MediaStreams(video_codec="h264", pix_fmt="yuv420p", audio_codec="opus", audio_channels=2).audio_ok
     assert not MediaStreams(video_codec="vp9", pix_fmt="yuv420p").video_ok
     assert not MediaStreams(video_codec="h264", pix_fmt="yuv444p").video_ok
+    # Full-range 4:2:0 H.264 is still universally decodable and can be remuxed.
+    assert MediaStreams(video_codec="h264", pix_fmt="yuvj420p").video_ok
     # Silent videos are still universally playable once the video is H.264.
     assert MediaStreams(video_codec="h264", pix_fmt="yuv420p").audio_ok
 
@@ -157,8 +164,9 @@ def test_build_ffmpeg_command_transcode_video_and_audio(tmp_path):
     cmd = build_ffmpeg_command("ffmpeg", source, output, streams, force_transcode=True)
     joined = " ".join(cmd)
     assert "-c:v libx264" in joined
-    assert "-preset veryfast" in joined
-    assert "-crf 22" in joined
+    assert "-preset superfast" in joined
+    assert "-crf 21" in joined
+    assert "-progress pipe:1" in joined
     assert "-pix_fmt yuv420p" in joined
     assert "-profile:v main" in joined
     assert "-tag:v avc1" in joined
@@ -189,9 +197,10 @@ def test_build_ffmpeg_command_transcode_keeps_compatible_audio_copy(tmp_path):
     assert "-c:v libx264" in joined
     assert "-c:a copy" in joined
     assert "-c:a aac" not in joined
-    # 4K sources use the faster x264 preset, and even dimensions skip the scale filter.
+    # 4K sources keep the fast x264 preset with a quality-preserving CRF, and
+    # even dimensions skip the scale filter.
     assert "-preset superfast" in joined
-    assert "-crf 23" in joined
+    assert "-crf 22" in joined
     assert "-vf" not in cmd
 
 
@@ -202,8 +211,8 @@ def test_build_ffmpeg_command_keeps_scale_filter_for_odd_or_unknown_dimensions(t
     cmd = build_ffmpeg_command("ffmpeg", source, output, streams)
     assert "-vf" in cmd
     assert "scale=trunc(iw/2)*2:trunc(ih/2)*2" in cmd
-    assert "-preset" in cmd and cmd[cmd.index("-preset") + 1] == "veryfast"
-    assert "-crf" in cmd and cmd[cmd.index("-crf") + 1] == "22"
+    assert "-preset" in cmd and cmd[cmd.index("-preset") + 1] == "superfast"
+    assert "-crf" in cmd and cmd[cmd.index("-crf") + 1] == "21"
 
 
 def test_build_ffmpeg_command_remux_copies_streams(tmp_path):
@@ -388,3 +397,76 @@ def test_ensure_universal_mp4_cancel_and_pause(tmp_path):
             ffprobe_override=ffprobe,
         )
     assert source.is_file() and not target.exists()
+
+
+def test_parse_probe_json_reads_duration_for_conversion_progress():
+    streams = parse_probe_json(_probe_payload(duration=12.5))
+    assert streams.duration == 12.5
+    streams_without = parse_probe_json(_probe_payload())
+    assert streams_without.duration is None
+
+
+def test_parse_ffmpeg_progress_block_computes_percent_speed_and_eta():
+    progress = parse_ffmpeg_progress_block(
+        {
+            "frame": "300",
+            "fps": "60.0",
+            "out_time_us": "5000000",
+            "speed": "2.50x",
+        },
+        duration=10.0,
+    )
+    assert progress.percent == 50.0
+    assert progress.speed == 2.5
+    assert progress.frame == 300
+    assert progress.fps == 60.0
+    assert progress.out_time_seconds == 5.0
+    assert progress.eta_seconds == 2
+
+    # FFmpeg's legacy out_time_ms field is also microseconds, and out_time is accepted.
+    legacy = parse_ffmpeg_progress_block({"out_time_ms": "2000000", "speed": "N/A"}, 10.0)
+    assert legacy.percent == 20.0
+    assert legacy.speed is None
+    timecode = parse_ffmpeg_progress_block({"out_time": "00:00:05.000000"}, 10.0)
+    assert timecode.percent == 50.0
+    no_duration = parse_ffmpeg_progress_block({"out_time_us": "5000000", "speed": "1.0x"}, None)
+    assert no_duration.percent is None
+
+
+def test_ensure_universal_mp4_reports_live_conversion_progress(tmp_path):
+    ffprobe = _fake_ffprobe(tmp_path, _probe_payload(video="vp9", audio="opus", duration=10.0))
+    log = tmp_path / "args.json"
+    ffmpeg = _write_tool(
+        tmp_path / "progress-ffmpeg",
+        "import json, pathlib, sys\n"
+        f"pathlib.Path({str(log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        "for frame, seconds, speed in ((30, 2.5, '2.00x'), (60, 5.0, '2.50x'), (120, 10.0, '3.00x')):\n"
+        "    print(f'frame={frame}')\n"
+        "    print('fps=30.0')\n"
+        "    print(f'out_time_us={int(seconds * 1_000_000)}')\n"
+        "    print(f'speed={speed}')\n"
+        "    print('progress=continue')\n"
+        "print('progress=end')\n"
+        "pathlib.Path(sys.argv[-1]).write_bytes(b'CONVERTED')\n",
+    )
+    source = tmp_path / "media.webm"
+    source.write_bytes(b"webm-data")
+    target = tmp_path / "Final.mp4"
+    seen: list[ConversionProgress] = []
+    mode = ensure_universal_mp4(
+        object(),
+        source,
+        target,
+        on_progress=seen.append,
+        ffmpeg_override=ffmpeg,
+        ffprobe_override=ffprobe,
+    )
+    assert mode == "transcode"
+    assert target.read_bytes() == b"CONVERTED"
+    percents = [item.percent for item in seen if item.percent is not None]
+    assert percents[0] == 0.0
+    assert 25.0 in percents and 50.0 in percents
+    assert percents[-1] == 100.0
+    assert any(item.speed == 2.5 for item in seen)
+    args = json.loads(log.read_text(encoding="utf-8"))
+    assert args[args.index("-progress") + 1] == "pipe:1"

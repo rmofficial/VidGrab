@@ -542,6 +542,63 @@ def test_video_conversion_cancel_is_reported_as_cancelled(tmp_path, monkeypatch)
         assert job["status"] == "cancelled"
 
 
+def test_job_snapshot_exposes_live_conversion_progress(tmp_path, monkeypatch):
+    from app import tvcompat
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_convert(settings, source, target, *, on_mode=None, on_progress=None, **kwargs):
+        if on_mode:
+            on_mode("transcode")
+        if on_progress:
+            on_progress(tvcompat.ConversionProgress(percent=42.0, speed=2.5, eta_seconds=3))
+        entered.set()
+        release.wait(5)
+        if on_progress:
+            on_progress(tvcompat.ConversionProgress(percent=100.0))
+        source = Path(source)
+        target = Path(target)
+        if source.resolve() != target.resolve():
+            if target.exists():
+                target.unlink()
+            source.replace(target)
+        return "transcode"
+
+    with make_client(tmp_path, monkeypatch) as (client, _app):
+        monkeypatch.setattr("app.jobs.tvcompat.ensure_universal_mp4", slow_convert)
+        analysis = _analyze(client)
+        option = _find_option(analysis, "mp4", "720p")
+        r = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": option["id"]},
+        )
+        assert r.status_code == 200, r.text
+        job_id = r.json()["job_id"]
+        try:
+            assert entered.wait(5)
+            deadline = time.time() + 5
+            snapshot = None
+            while time.time() < deadline:
+                data = client.get(f"/api/v1/jobs/{job_id}").json()
+                if data.get("conversion_percent") == 42.0:
+                    snapshot = data
+                    break
+                time.sleep(0.02)
+            assert snapshot is not None
+            assert snapshot["status"] == "processing"
+            assert snapshot["conversion_percent"] == 42.0
+            assert snapshot["conversion_speed"] == 2.5
+            assert "Converting to H.264/AAC" in snapshot["stage"]
+            assert "42%" in snapshot["stage"]
+        finally:
+            release.set()
+        final = _wait_for_job(client, job_id)
+        assert final["status"] == "ready", final
+        assert final["conversion_percent"] is None
+        assert final["conversion_speed"] is None
+
+
 def test_pause_resume_and_cancel_paused_job(tmp_path, monkeypatch):
     global _SLOW_MODE
     _HOLD.clear()

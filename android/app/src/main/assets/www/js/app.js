@@ -1810,6 +1810,8 @@
       totalBytes: snap.total_bytes != null ? numberOr(snap.total_bytes, null) : null,
       speedBps: snap.speed_bps != null ? numberOr(snap.speed_bps, null) : null,
       etaSeconds: snap.eta_seconds != null ? numberOr(snap.eta_seconds, null) : null,
+      conversionPercent: snap.conversion_percent != null ? Math.max(0, Math.min(100, numberOr(snap.conversion_percent, 0))) : null,
+      conversionSpeed: snap.conversion_speed != null ? numberOr(snap.conversion_speed, null) : null,
       fileUrl: typeof snap.file_url === 'string' ? snap.file_url : null,
       downloadId: null,
       transient: '',
@@ -1837,6 +1839,10 @@
     if (snap.total_bytes != null) job.totalBytes = numberOr(snap.total_bytes, job.totalBytes);
     if (snap.speed_bps != null) job.speedBps = numberOr(snap.speed_bps, null);
     if (snap.eta_seconds != null) job.etaSeconds = numberOr(snap.eta_seconds, null);
+    job.conversionPercent = snap.conversion_percent != null
+      ? Math.max(0, Math.min(100, numberOr(snap.conversion_percent, 0)))
+      : null;
+    job.conversionSpeed = snap.conversion_speed != null ? numberOr(snap.conversion_speed, null) : null;
     if (typeof snap.title === 'string' && snap.title) job.title = snap.title;
     if (typeof snap.format_label === 'string' && snap.format_label) job.formatLabel = snap.format_label;
     if (typeof snap.filename === 'string' && snap.filename) job.fileName = snap.filename;
@@ -2977,20 +2983,34 @@
     let pctText = '';
 
     if (job.phase === 'backend') {
-      pct = Math.max(0, Math.min(100, numberOr(job.progress, 0)));
-      if (job.status === 'processing') bar.classList.add('is-processing');
-      if (job.status === 'queued' && pct <= 0) {
-        indeterminate = true;
-        pctText = 'Queued';
-      } else if (pct > 0) {
+      const converting = job.status === 'processing' && job.conversionPercent != null && isFinite(job.conversionPercent);
+      if (converting) {
+        // Show real FFmpeg conversion progress instead of a static 99%.
+        pct = Math.max(0, Math.min(100, numberOr(job.conversionPercent, 0)));
         pctText = Math.floor(pct >= 99.95 ? 100 : pct) + '%';
+        bar.classList.add('is-processing');
+      } else {
+        pct = Math.max(0, Math.min(100, numberOr(job.progress, 0)));
+        if (job.status === 'processing') bar.classList.add('is-processing');
+        if (job.status === 'queued' && pct <= 0) {
+          indeterminate = true;
+          pctText = 'Queued';
+        } else if (pct > 0) {
+          pctText = Math.floor(pct >= 99.95 ? 100 : pct) + '%';
+        }
       }
       const rawStage = job.stage || (job.status === 'queued' ? 'Queued' : 'Starting download…');
       if (pending === 'pause') stage = 'Pausing…';
       else if (pending === 'resume') stage = 'Resuming…';
       else if (paused) stage = 'Paused';
       else stage = job.cancelRequested && job.status === 'downloading' && !/cancel/i.test(rawStage) ? 'Cancelling…' : rawStage;
-      if (job.status === 'downloading' || paused) {
+      if (converting && !paused && pending !== 'pause') {
+        if (pctText && !/\d+%/.test(stage)) stage = stage + ' ' + pctText;
+        const convSpeed = numberOr(job.conversionSpeed, 0);
+        if (convSpeed > 0) {
+          stats = (convSpeed >= 10 ? convSpeed.toFixed(0) : convSpeed.toFixed(1)) + 'x';
+        }
+      } else if (job.status === 'downloading' || paused) {
         const bits = [];
         if (!paused && numberOr(job.speedBps, 0) > 0) bits.push(formatBytes(job.speedBps) + '/s');
         if (!paused && job.etaSeconds != null && numberOr(job.etaSeconds, -1) >= 0) bits.push(formatEta(job.etaSeconds));

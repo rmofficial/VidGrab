@@ -202,6 +202,8 @@ class Job:
     total_bytes: int | None = None
     speed_bps: float | None = None
     eta_seconds: int | None = None
+    conversion_percent: float | None = None
+    conversion_speed: float | None = None
     error: str | None = None
     error_code: str | None = None
     file_path: Path | None = None
@@ -707,6 +709,16 @@ class JobManager:
             "total_bytes": job.total_bytes,
             "speed_bps": job.speed_bps,
             "eta_seconds": job.eta_seconds,
+            "conversion_percent": (
+                round(float(job.conversion_percent), 2)
+                if job.conversion_percent is not None
+                else None
+            ),
+            "conversion_speed": (
+                round(float(job.conversion_speed), 2)
+                if job.conversion_speed is not None
+                else None
+            ),
             "error": job.error,
             "error_code": job.error_code,
             "created_at": job.created_at,
@@ -931,6 +943,8 @@ class JobManager:
             job.status = "downloading"
             job.stage = "Resuming download…" if job.paused_at is not None or job.progress > 0 else "Starting download…"
             job.retrying = False
+            job.conversion_percent = None
+            job.conversion_speed = None
             if job.started_at is None:
                 job.started_at = time.time()
             job.paused_at = None
@@ -1060,13 +1074,52 @@ class JobManager:
 
         target = self._final_output_path(job)
         if option.kind == "video":
+            conversion_stages = {
+                "copy": "Finalizing file…",
+                "remux": "Optimizing MP4 for TV playback…",
+                "transcode": "Converting to H.264/AAC…",
+            }
+            conversion_mode = {"value": "transcode"}
+
             def _on_mode(mode: str) -> None:
-                stage_text = {
-                    "copy": "Finalizing file…",
-                    "remux": "Optimizing MP4 for TV playback…",
-                    "transcode": "Converting to H.264/AAC for universal playback…",
-                }.get(mode, "Finalizing file…")
-                self._set_stage(job.id, "processing", stage_text, 99.0)
+                conversion_mode["value"] = mode
+                stage_text = conversion_stages.get(mode, "Finalizing file…")
+                with self._lock:
+                    current = self._jobs.get(job.id)
+                    if current is None:
+                        return
+                    current.status = "processing"
+                    current.stage = stage_text
+                    if current.progress < 99.0:
+                        current.progress = 99.0
+                    # A new FFmpeg pass starts from zero again (resume/retry).
+                    current.conversion_percent = None
+                    current.conversion_speed = None
+
+            def _on_progress(progress: tvcompat.ConversionProgress) -> None:
+                with self._lock:
+                    current = self._jobs.get(job.id)
+                    if current is None or current.status != "processing":
+                        return
+                    base = conversion_stages.get(
+                        conversion_mode["value"], "Processing video…"
+                    )
+                    if progress.percent is not None:
+                        percent = max(0.0, min(100.0, float(progress.percent)))
+                        current.conversion_percent = round(percent, 2)
+                        current.stage = f"{base} {int(percent)}%"
+                    else:
+                        current.conversion_percent = None
+                        if progress.speed:
+                            current.stage = f"{base} {progress.speed:.1f}x"
+                        else:
+                            current.stage = base
+                    speed = progress.speed
+                    current.conversion_speed = (
+                        round(float(speed), 2)
+                        if isinstance(speed, (int, float)) and speed > 0
+                        else None
+                    )
 
             try:
                 tvcompat.ensure_universal_mp4(
@@ -1074,6 +1127,7 @@ class JobManager:
                     found,
                     target,
                     on_mode=_on_mode,
+                    on_progress=_on_progress,
                     cancel_event=job.cancel_event,
                     pause_event=job.pause_event,
                 )
@@ -1113,6 +1167,8 @@ class JobManager:
             current.downloaded_bytes = file_size
             current.speed_bps = None
             current.eta_seconds = 0
+            current.conversion_percent = None
+            current.conversion_speed = None
             current.progress = 100.0
             current.status = "ready"
             current.stage = "Ready"
@@ -1250,6 +1306,8 @@ class JobManager:
                     current.retry_count = retry_attempt
                     current.speed_bps = None
                     current.eta_seconds = None
+                    current.conversion_percent = None
+                    current.conversion_speed = None
                     current.file_path = None
                     current.file_size = None
                     current.completed_at = time.time()
@@ -1301,6 +1359,8 @@ class JobManager:
             current.retrying = False
             current.speed_bps = None
             current.eta_seconds = None
+            current.conversion_percent = None
+            current.conversion_speed = None
             self._persist_job_locked(current)
 
     def _mark_paused(self, job: Job) -> None:
@@ -1322,6 +1382,8 @@ class JobManager:
                 current.stage = "Paused"
                 current.speed_bps = None
                 current.eta_seconds = None
+                current.conversion_percent = None
+                current.conversion_speed = None
                 current.paused_at = time.time()
                 current.completed_at = None
                 current.retrying = False
@@ -1347,6 +1409,8 @@ class JobManager:
                 current.completed_at = time.time()
             current.speed_bps = None
             current.eta_seconds = None
+            current.conversion_percent = None
+            current.conversion_speed = None
             current.file_path = None
             current.file_size = None
             current.error = None

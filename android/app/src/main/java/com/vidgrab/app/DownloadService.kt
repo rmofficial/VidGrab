@@ -2130,7 +2130,13 @@ class DownloadService : Service() {
                         return WatchPoll.PAUSED
                     }
                     "queued", "downloading", "processing" -> {
-                        val progress = snap.optDouble("progress", stored.progress).let { if (it.isFinite()) it else 0.0 }
+                        val rawProgress = snap.optDouble("progress", stored.progress).let { if (it.isFinite()) it else 0.0 }
+                        val conversion = snap.optDouble("conversion_percent", Double.NaN)
+                        val progress = if (status == "processing" && conversion.isFinite()) {
+                            conversion.coerceIn(0.0, 100.0)
+                        } else {
+                            rawProgress
+                        }
                         val title = snap.optString("title").takeIf { it.isNotBlank() }
                         WatchStore.update(this@DownloadService, watch.jobId) {
                             it.progress = progress
