@@ -564,8 +564,8 @@ Never share or commit your cookies file. Only use it for content you own or are 
 | Property | Value |
 |---|---|
 | File | `VidGrab-1.4.18-release.apk` |
-| Size | **60,693,843 bytes** (~57.9 MiB) |
-| SHA-256 | `b93ae5c3421a555922c97d236124bc7eb42e8af7e47385194832a623cca9d0d7` |
+| Size | **60,695,899 bytes** (~57.9 MiB) |
+| SHA-256 | `801e0aa0f5680ca39539a79ffc93ca8f2bce3f566456451fdf81f564a2559806` |
 | Package | `com.vidgrab.app` |
 | Version | `1.4.18` (`versionCode 25`) |
 | Min / Target SDK | 26 / 36 |
@@ -577,7 +577,7 @@ Download the APK from the [v1.4.18 GitHub Release](https://github.com/rmofficial
 
 ```bash
 sha256sum VidGrab-1.4.18-release.apk
-# Expected: b93ae5c3421a555922c97d236124bc7eb42e8af7e47385194832a623cca9d0d7
+# Expected: 801e0aa0f5680ca39539a79ffc93ca8f2bce3f566456451fdf81f564a2559806
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -789,7 +789,7 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 - Release build: GitHub Actions `release-build.yml` → **success**.
 - `apksigner verify`: signed with certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` (v2 + v3 schemes enabled).
 - Package metadata: `versionCode 25`, `versionName 1.4.18`, `com.vidgrab.app`, minSdk 26, targetSdk 36, `arm64-v8a`.
-- APK inspection confirmed backend version `1.4.18` in the packaged sources, the PornHub HLS playlist fix, live conversion-progress fields and the faster converter present in the bundled backend.
+- APK inspection confirmed backend version `1.4.18` in the packaged sources, the PornHub HLS playlist fix, HTML5 direct-video/trailer support, live conversion-progress fields and the faster converter present in the bundled backend.
 - Bundled frontend contains the live-speed UI, conversion-progress display and version `1.4.18`.
 
 ### 11.4 Not verified in the build environment
