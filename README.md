@@ -563,8 +563,8 @@ Never share or commit your cookies file. Only use it for content you own or are 
 | Property | Value |
 |---|---|
 | File | `VidGrab-1.4.18-release.apk` |
-| Size | **60,688,134 bytes** (~57.9 MiB) |
-| SHA-256 | `971fafc8cd5f76bc9311d7205c2e1cdef878043f48ca5ef4a0694120335db694` |
+| Size | **60,689,823 bytes** (~57.9 MiB) |
+| SHA-256 | `57a63b1265b82d0e071428a41a7291fb6fb0eeb0d802e28e6c8ec02e6410fcd1` |
 | Package | `com.vidgrab.app` |
 | Version | `1.4.18` (`versionCode 25`) |
 | Min / Target SDK | 26 / 36 |
@@ -576,7 +576,7 @@ Download the APK from the [v1.4.18 GitHub Release](https://github.com/rmofficial
 
 ```bash
 sha256sum VidGrab-1.4.18-release.apk
-# Expected: 971fafc8cd5f76bc9311d7205c2e1cdef878043f48ca5ef4a0694120335db694
+# Expected: 57a63b1265b82d0e071428a41a7291fb6fb0eeb0d802e28e6c8ec02e6410fcd1
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
