@@ -5,7 +5,7 @@
 - **Repository:** https://github.com/rmofficial/VidGrab
 - **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.18
 - **Version:** `1.4.18` (`versionCode 25`) · Package `com.vidgrab.app`
-- **Platform:** Android 8.0+ (API 26+) · `arm64-v8a`
+- **Platform:** Android 8.0+ (API 26+) · `arm64-v8a` (64-bit) and `armeabi-v7a` (32-bit)
 - **Developer:** Rahul Mandal · [github.com/rmofficial](https://github.com/rmofficial)
 
 ---
@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.18** is the current release. It fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available, fixes generic direct-video/HTML5 sites (such as faphouse2.com/mirrors) that previously showed “No downloadable formats”, and adds live conversion progress (percentage + speed) with a faster quality-preserving universal converter. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
+> **Version 1.4.18** is the current release. It fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available, fixes generic direct-video/HTML5 sites (such as faphouse2.com/mirrors) that previously showed “No downloadable formats”, adds live conversion progress (percentage + speed) with a faster quality-preserving universal converter, and ships separate **64-bit (`arm64-v8a`)** and **32-bit (`armeabi-v7a`)** APKs so older phones such as Realme C11 work properly. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
 
 ---
 
@@ -73,7 +73,7 @@ In addition, VidGrab has dedicated fast paths for:
 
 ### 2.2 Fully embedded backend
 
-- Python 3.14 runtime via **Chaquopy 17.2.0**, packaged in the APK.
+- Python 3.11 runtime via **Chaquopy 17.2.0**, packaged in the APK (the last Chaquopy runtime supporting both 64-bit and 32-bit ARM).
 - **Starlette 1.10.0 + Uvicorn 0.58.0** local API on `127.0.0.1:8000`.
 - **yt-dlp 2026.12.12 + yt-dlp-ejs 0.9.0** for extraction and downloading.
 - **FFmpeg 7.1.1 + FFprobe** CLI binaries and shared libraries, extracted on first use.
@@ -172,7 +172,7 @@ These features were deliberately removed and are not part of the app:
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│  VidGrab APK (com.vidgrab.app) — arm64-v8a, Android 8.0+               │
+│  VidGrab APK (com.vidgrab.app) — arm64-v8a or armeabi-v7a, Android 8+  │
 │                                                                        │
 │  VidGrabApplication.onCreate() ──▶ EmbeddedBackend (starts Python)     │
 │                                                                        │
@@ -182,7 +182,7 @@ These features were deliberately removed and are not part of the app:
 │         ├─ autoStartBackend / backend_autostart events                │
 │         └─ enqueueDownload / pause / resume / cancel                  │
 │                                                                        │
-│  EmbeddedBackend.kt ──▶ Chaquopy Python 3.14 (dedicated thread)       │
+│  EmbeddedBackend.kt ──▶ Chaquopy Python 3.11 (dedicated thread)       │
 │    │                     vidgrab_server.py + bundled backend package  │
 │    │                     Starlette + Uvicorn on 127.0.0.1:8000        │
 │    │                     yt-dlp 2026.12.12 + yt-dlp-ejs 0.9.0         │
@@ -220,9 +220,9 @@ These features were deliberately removed and are not part of the app:
 
 | Item | Location |
 |---|---|
-| Python runtime, yt-dlp, backend Python code | APK `lib/arm64-v8a/` and Chaquopy assets |
+| Python runtime, yt-dlp, backend Python code | APK `lib/<abi>/` (`arm64-v8a` or `armeabi-v7a`) and Chaquopy assets |
 | FFmpeg binaries | `nativeLibraryDir/libffmpeg.so`, `libffprobe.so` |
-| FFmpeg shared-library payload | `nativeLibraryDir/libffmpeg.zip.so` → extracted on first run to `noBackupFilesDir/ffmpeg/` (~84 MB, 191 entries) |
+| FFmpeg shared-library payload | `nativeLibraryDir/libffmpeg.zip.so` → extracted on first run to `noBackupFilesDir/ffmpeg/` (~84 MB, 191 entries on 64-bit; ~58 MB, 190 entries on 32-bit) |
 | Backend job files and data | `filesDir/vidgrab-backend/` (app-private, cleaned by TTL) |
 | Temporary files | `cacheDir/vidgrab-tmp/` |
 | Optional cookies | `filesDir/cookies.txt`, `filesDir/vidgrab-backend/cookies.txt`, or `Android/data/com.vidgrab.app/files/cookies.txt` |
@@ -231,7 +231,7 @@ These features were deliberately removed and are not part of the app:
 | UI settings/history | WebView `localStorage` |
 | Native task/watch state | `SharedPreferences` (`vidgrab_downloader`, `vidgrab_native`) |
 
-**Storage planning:** the APK is about 60.7 MB. The first launch extracts FFmpeg (~84 MB). Keeping **250 MB+ free** is recommended for normal use. During the save phase of a large file, roughly **2× the file size** should be free (the embedded backend copy plus the device `.part` file).
+**Storage planning:** the 64-bit APK is about 60.1 MB and the 32-bit APK about 53.5 MB. The first launch extracts FFmpeg (~84 MB on 64-bit, ~58 MB on 32-bit). Keeping **250 MB+ free** is recommended for normal use. During the save phase of a large file, roughly **2× the file size** should be free (the embedded backend copy plus the device `.part` file).
 
 ---
 
@@ -242,7 +242,8 @@ VidGrab/
 ├── README.md                         # This document
 ├── README.v12.bak                    # Legacy README backup (historical)
 ├── .gitignore                        # Excludes build outputs, signing keys, secrets
-├── VidGrab-1.4.18-release.apk        # Signed release APK (local build output, not committed)
+├── VidGrab-1.4.18-arm64-v8a.apk      # Signed 64-bit release APK (download/build output)
+├── VidGrab-1.4.18-armeabi-v7a.apk    # Signed 32-bit release APK for older phones
 ├── android/
 │   ├── app/
 │   │   ├── build.gradle.kts          # App config, signing, Chaquopy setup
@@ -260,7 +261,8 @@ VidGrab/
 │   │       │   ├── EmbeddedBackend.kt
 │   │       │   ├── DownloadService.kt
 │   │       │   └── DownloadStore.kt
-│   │       ├── jniLibs/arm64-v8a/    # libffmpeg.so, libffprobe.so, libffmpeg.zip.so
+│   │       ├── jniLibs/arm64-v8a/    # 64-bit libffmpeg.so, libffprobe.so, libffmpeg.zip.so
+│   │       ├── jniLibs/armeabi-v7a/  # 32-bit FFmpeg payload for old ARM phones
 │   │       ├── python/vidgrab_server.py  # Chaquopy entrypoint
 │   │       └── res/                  # Icons, themes, strings, XML configs
 │   ├── build.gradle.kts
@@ -561,37 +563,47 @@ Never share or commit your cookies file. Only use it for content you own or are 
 
 ### 8.1 Release APK details
 
-| Property | Value |
-|---|---|
-| File | `VidGrab-1.4.18-release.apk` |
-| Size | **60,695,899 bytes** (~57.9 MiB) |
-| SHA-256 | `801e0aa0f5680ca39539a79ffc93ca8f2bce3f566456451fdf81f564a2559806` |
-| Package | `com.vidgrab.app` |
-| Version | `1.4.18` (`versionCode 25`) |
-| Min / Target SDK | 26 / 36 |
-| ABI | `arm64-v8a` |
-| Signature | APK Signature Scheme v2 + v3 |
-| Signing certificate SHA-256 | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` |
+VidGrab 1.4.18 is published as two signed APKs. Pick the one matching your phone's CPU architecture:
 
-Download the APK from the [v1.4.18 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.18) or build it yourself. Verify the checksum before installing:
+- **`VidGrab-1.4.18-arm64-v8a.apk`** — 64-bit ARM (most phones from ~2016 onward).
+- **`VidGrab-1.4.18-armeabi-v7a.apk`** — 32-bit ARM (older phones running 32-bit Android, including Realme C11 variants).
+
+| Property | 64-bit APK | 32-bit APK |
+|---|---|---|
+| File | `VidGrab-1.4.18-arm64-v8a.apk` | `VidGrab-1.4.18-armeabi-v7a.apk` |
+| Size | **60,125,828 bytes** (~57.3 MiB) | **53,516,875 bytes** (~51.0 MiB) |
+| SHA-256 | `d3dde85857a6a3c4886e5ffb416a104ee5be95d02dc61fc52ef45ff085f50192` | `f880646b2bb0b2a54c687db24e87a3494d2b27eec7987a374d76efefa70e5e27` |
+| ABI | `arm64-v8a` | `armeabi-v7a` |
+| Package | `com.vidgrab.app` | `com.vidgrab.app` |
+| Version | `1.4.18` (`versionCode 25`) | `1.4.18` (`versionCode 25`) |
+| Min / Target SDK | 26 / 36 | 26 / 36 |
+| Signature | APK Signature Scheme v2 + v3 | APK Signature Scheme v2 + v3 |
+| Signing certificate SHA-256 | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` |
+
+The older generic asset name `VidGrab-1.4.18-release.apk` is kept as an alias of the 64-bit build for existing links.
+
+Download the APKs from the [v1.4.18 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.18) or build them yourself. Verify the checksum before installing:
 
 ```bash
-sha256sum VidGrab-1.4.18-release.apk
-# Expected: 801e0aa0f5680ca39539a79ffc93ca8f2bce3f566456451fdf81f564a2559806
+sha256sum VidGrab-1.4.18-arm64-v8a.apk
+# Expected: d3dde85857a6a3c4886e5ffb416a104ee5be95d02dc61fc52ef45ff085f50192
+
+sha256sum VidGrab-1.4.18-armeabi-v7a.apk
+# Expected: f880646b2bb0b2a54c687db24e87a3494d2b27eec7987a374d76efefa70e5e27
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
 
 ### 8.2 Requirements
 
-- A 64-bit ARM Android phone (`arm64-v8a`).
+- A 64-bit (`arm64-v8a`) or 32-bit (`armeabi-v7a`) ARM Android phone. Use the 32-bit APK for older phones such as Realme C11.
 - Android 8.0 (API 26) or newer.
-- Roughly 250 MB+ free storage for normal use (first-run FFmpeg extraction is about 84 MB).
+- Roughly 250 MB+ free storage for normal use (first-run FFmpeg extraction is about 84 MB on 64-bit, about 58 MB on 32-bit).
 - The APK is signed with an in-repo development release keystore. If you have an existing install signed with the same certificate, it upgrades in place. Builds signed with a different certificate must be uninstalled first. For production distribution, generate your own keystore.
 
 ### 8.3 Installation steps
 
-1. Copy the APK to the phone and tap it (or run `adb install -r VidGrab-1.4.18-release.apk`). Allow "Install unknown apps" if prompted.
+1. Copy the matching APK (64-bit or 32-bit) to the phone and tap it (or run `adb install -r VidGrab-1.4.18-armeabi-v7a.apk` on a 32-bit phone / `adb install -r VidGrab-1.4.18-arm64-v8a.apk` on a 64-bit phone). Allow "Install unknown apps" if prompted.
 2. Open VidGrab. The first launch can take a few seconds while the WebView initializes and FFmpeg is extracted. The health pill shows "Starting server…" and then "Online".
 3. Confirm **Settings → About VidGrab** shows Version `1.4.18` and a connected server with FFmpeg ready.
 4. Paste or share a public video link, choose a format option, and tap **Download**. The file is saved to `Downloads/VidGrab/`.
@@ -646,7 +658,7 @@ The build environment has no adb, physical device or emulator. After installing,
 ### 10.1 Prerequisites
 
 - **Android build:** JDK 17 or newer, Android SDK Platform 36 and Build-Tools, `python3` on the build host (Chaquopy uses it as `buildPython("python3")`), and network access (or a warm Gradle/Chaquopy cache) for the first build. The project was built with JDK 21 on Termux in the reference environment.
-- **Backend development:** Python 3.10+ (the bundled APK uses Python 3.14).
+- **Backend development:** Python 3.11+ (the bundled APK uses Python 3.11 for both 64-bit and 32-bit builds).
 - **FFmpeg:** bundled in the APK; for standalone backend use, install `ffmpeg` via your package manager.
 
 Key toolchain versions (see `android/build.gradle.kts`, `android/app/build.gradle.kts`, `gradle-wrapper.properties`):
@@ -656,7 +668,7 @@ Key toolchain versions (see `android/build.gradle.kts`, `android/app/build.gradl
 | Gradle | 8.14.3 |
 | Android Gradle Plugin | 8.13.0 |
 | Kotlin | 2.2.20 |
-| Chaquopy | 17.2.0 (Python 3.14) |
+| Chaquopy | 17.2.0 (Python 3.11) |
 | compileSdk / targetSdk | 36 |
 | minSdk | 26 |
 | Java/Kotlin bytecode target | 17 |
@@ -665,10 +677,17 @@ Key toolchain versions (see `android/build.gradle.kts`, `android/app/build.gradl
 
 ```bash
 cd android
+# 64-bit build (default)
 ./gradlew clean :app:assembleRelease --console=plain
+cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.18-arm64-v8a.apk
+
+# 32-bit build for old ARM phones (Realme C11 etc.)
+./gradlew clean :app:assembleRelease -Pvidgrab.targetAbi=armeabi-v7a --console=plain
+cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.18-armeabi-v7a.apk
 # Output: app/build/outputs/apk/release/app-release.apk (+ .idsig)
 ```
 
+- `-Pvidgrab.targetAbi=armeabi-v7a` selects the 32-bit Chaquopy Python runtime and the 32-bit FFmpeg payload (`src/main/jniLibs/armeabi-v7a`); the default is `arm64-v8a`. Each APK contains only its own ABI.
 - The Gradle task `syncBackendPython` stages `../backend/app/**/*.py` into `build/generated/vidgrab-python/app` and packages it through Chaquopy, so the APK always uses the same backend sources that are tested standalone.
 - `app/src/main/python/vidgrab_server.py` is the Chaquopy entrypoint.
 - **Debug build:** `./gradlew :app:assembleDebug` produces package `com.vidgrab.app.debug` with version suffix `-debug`.
@@ -750,7 +769,7 @@ The image is based on `python:3.12-slim`, includes FFmpeg and Node.js, runs as a
 
 ### 10.6 Bundled FFmpeg notes
 
-The Android app ships FFmpeg 7.1.1 CLI + shared libraries from youtubedl-android 0.18.1 (arm64), repacked with the required Termux base libraries (`libc++_shared.so`, `libcrypto.so.3`, `libexpat.so.1.11.1`, `libandroid-support.so`, `libandroid-posix-semaphore.so`) into `libffmpeg.zip.so`. `useLegacyPackaging = true` and `extractNativeLibs="true"` keep the `.so` binaries executable from `nativeLibraryDir`. The payload is extracted once to `noBackupFilesDir/ffmpeg/` and its content-hash marker prevents re-extraction after updates that ship the same payload.
+The Android app ships FFmpeg 7.1.1 CLI + shared libraries from youtubedl-android 0.18.1 for both ABIs (`arm64-v8a` and `armeabi-v7a`), repacked with the required Termux base libraries (`libc++_shared.so`, `libcrypto.so.3`, `libexpat.so.1.*` / `libexpat.so.1.11.1` on 64-bit and `libexpat.so.1.14.0` on 32-bit, `libandroid-support.so`, `libandroid-posix-semaphore.so`) into `libffmpeg.zip.so`. `useLegacyPackaging = true` and `extractNativeLibs="true"` keep the `.so` binaries executable from `nativeLibraryDir`. The payload is extracted once to `noBackupFilesDir/ffmpeg/` and its content-hash marker prevents re-extraction after updates that ship the same payload. The 32-bit payload was smoke-tested on-device with `ffmpeg -version`, `ffprobe -version` and an H.264/AAC MP4 conversion.
 
 ---
 
@@ -761,7 +780,7 @@ The Android app ships FFmpeg 7.1.1 CLI + shared libraries from youtubedl-android
 ```bash
 cd backend
 .venv/bin/python -m pytest -q
-# 213 passed
+# 222 passed
 ```
 
 Test modules:
@@ -788,8 +807,9 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 
 - Release build: GitHub Actions `release-build.yml` → **success**.
 - `apksigner verify`: signed with certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` (v2 + v3 schemes enabled).
-- Package metadata: `versionCode 25`, `versionName 1.4.18`, `com.vidgrab.app`, minSdk 26, targetSdk 36, `arm64-v8a`.
-- APK inspection confirmed backend version `1.4.18` in the packaged sources, the PornHub HLS playlist fix, HTML5 direct-video/trailer support, live conversion-progress fields and the faster converter present in the bundled backend.
+- Built two signed APKs: `VidGrab-1.4.18-arm64-v8a.apk` and `VidGrab-1.4.18-armeabi-v7a.apk`.
+- Package metadata for both: `versionCode 25`, `versionName 1.4.18`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
+- APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload), backend version `1.4.18`, the PornHub HLS playlist fix, HTML5 direct-video/trailer support, live conversion-progress fields and the faster converter present in the bundled backend.
 - Bundled frontend contains the live-speed UI, conversion-progress display and version `1.4.18`.
 
 ### 11.4 Not verified in the build environment
@@ -807,7 +827,7 @@ There is no adb, physical device or emulator in the build environment. The follo
 ## 12. Troubleshooting & FAQ
 
 **The health pill stays on "Starting server…"**
-First launch can take several seconds while FFmpeg is extracted. If it persists, force-stop and reopen the app. Make sure the device is arm64 Android 8.0+ and has enough free storage.
+First launch can take several seconds while FFmpeg is extracted. If it persists, force-stop and reopen the app. Make sure you installed the APK matching your phone (`arm64-v8a` for 64-bit, `armeabi-v7a` for 32-bit phones like Realme C11), the device is Android 8.0+, and it has enough free storage.
 
 **No notification permission**
 On Android 13+, allow notifications when asked. If you denied it, enable it later via Android Settings → Apps → VidGrab → Notifications. In-app downloads and controls work without notifications.
@@ -828,7 +848,7 @@ Previews are valid for 30 minutes. Tap **Refresh formats** or analyze the link a
 VidGrab retries automatically with backoff and resumes from saved bytes. Check your connection; try switching Wi-Fi/mobile data. Speed depends on the source server, CDN and network. If a source doesn't support Range requests, the device engine automatically uses a single connection.
 
 **Storage errors**
-Free up space: about 2× the file size is recommended for large downloads. FFmpeg extraction needs about 84 MB once.
+Free up space: about 2× the file size is recommended for large downloads. FFmpeg extraction needs about 84 MB once on 64-bit (about 58 MB on 32-bit).
 
 **Updating the app**
 There is no in-app updater by design. Install a newer release APK manually. If it is signed with the same keystore, it upgrades in place; otherwise uninstall the old build first.
@@ -842,7 +862,7 @@ Use `adb logcat -s VidGrabBackend VidGrabDl` (or filter `adb logcat | grep -i vi
 
 - **Public, non-DRM content only.** No DRM, paywall, private-account or access-control bypass.
 - **Single video links only.** Playlists, carousels and live streams are unsupported.
-- **arm64-v8a only**, Android 8.0+.
+- **ARM Android 8.0+** with separate `arm64-v8a` (64-bit) and `armeabi-v7a` (32-bit) APKs; no x86 emulator build.
 - **No external download manager hand-off** and **no in-app updater** by design.
 - The embedded backend runs inside the app process. Force-stopping the app stops it until the app is reopened.
 - Background downloads rely on Android's foreground service. Aggressive OEM battery savers may still pause or kill the process; reopening the app restores state and resume.
@@ -880,6 +900,7 @@ The software is provided "as is", without warranty of any kind, express or impli
 ## 16. Release History
 
 ### v1.4.18 — `versionCode 25`
+- **32-bit + 64-bit builds:** added a separate `armeabi-v7a` APK for older 32-bit Android phones such as Realme C11, alongside the `arm64-v8a` APK. Both use Chaquopy Python 3.11 (with matching pure-Python packages) and a bundled 32-bit/64-bit FFmpeg 7.1.1 payload, and the release workflow now builds, signs and verifies both APKs.
 - Fixed PornHub downloads failing with “VidGrab couldn't merge or convert this file” when PornHub only exposed HLS formats: the fast path now resolves each HLS `master.m3u8` playlist to its variant media playlist before handing it to yt-dlp, instead of saving playlist text as an `.mp4`.
 - `www.pornhub.com` links now fall back to the working `fr.pornhub.org` mirror when the `.com` domain is blocked.
 - Added **live conversion progress**: FFmpeg `-progress pipe:1` output is parsed against the probed media duration to expose `conversion_percent` and `conversion_speed` in the job snapshot/stage; the Downloads card and notification show the real conversion percentage and speed instead of a static 99%.
