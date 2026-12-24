@@ -1290,6 +1290,7 @@ class MainActivity : Activity() {
                 .put("versionCode", BuildConfig.VERSION_CODE)
                 .put("packageName", packageName)
                 .put("defaultBackendUrl", BuildConfig.DEFAULT_BACKEND_URL)
+                .put("abi", BuildConfig.TARGET_ABI)
                 .put("sdkInt", Build.VERSION.SDK_INT)
                 .put("isEmulator", isProbablyEmulator())
                 .put("downloadsFolder", "Downloads/$DOWNLOAD_SUBDIR")

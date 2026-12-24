@@ -1,10 +1,10 @@
-name: Build and attach release APK
+name: Build and attach release APKs
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.4.17)"
+        description: "Release tag (e.g. v1.4.18)"
         required: true
         type: string
 
@@ -24,7 +24,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.14"
+          python-version: "3.11"
 
       - name: Install Android SDK packages
         run: |
@@ -42,21 +42,46 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 -d > android/keystore/vidgrab-release.jks
           printf '%s' "$KEYSTORE_PROPERTIES_B64" | base64 -d > android/keystore.properties
 
-      - name: Build release APK
+      - name: Build 64-bit and 32-bit release APKs
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
+          mkdir -p dist
           cd android
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --console=plain
+          for ABI in arm64-v8a armeabi-v7a; do
+            echo "Building $ABI ..."
+            ./gradlew clean --console=plain
+            ./gradlew :app:assembleRelease -Pvidgrab.targetAbi="$ABI" --console=plain
+            cp app/build/outputs/apk/release/app-release.apk "../dist/VidGrab-${TAG#v}-${ABI}.apk"
+          done
 
-      - name: Verify and attach APK
+      - name: Verify and attach APKs
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          APK=android/app/build/outputs/apk/release/app-release.apk
-          OUT="VidGrab-${TAG#v}-release.apk"
-          cp "$APK" "$OUT"
-          sha256sum "$OUT"
-          stat -c '%s bytes' "$OUT"
-          bash "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$OUT"
-          gh release upload "$TAG" "$OUT" --clobber --repo "$GITHUB_REPOSITORY"
+          for ABI in arm64-v8a armeabi-v7a; do
+            OUT="dist/VidGrab-${TAG#v}-${ABI}.apk"
+            test -f "$OUT"
+            echo "== $OUT"
+            sha256sum "$OUT"
+            stat -c '%s bytes' "$OUT"
+            bash "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$OUT"
+            LIBS=$(unzip -Z1 "$OUT" | grep '^lib/' | cut -d/ -f2 | sort -u | tr '\n' ' ')
+            echo "Packaged ABIs: $LIBS"
+            if [ "$ABI" = "arm64-v8a" ]; then
+              if ! echo "$LIBS" | grep -qw 'arm64-v8a'; then echo "missing arm64-v8a libs"; exit 1; fi
+              if echo "$LIBS" | grep -qw 'armeabi-v7a'; then echo "unexpected 32-bit libs in 64-bit APK"; exit 1; fi
+            else
+              if ! echo "$LIBS" | grep -qw 'armeabi-v7a'; then echo "missing armeabi-v7a libs"; exit 1; fi
+              if echo "$LIBS" | grep -qw 'arm64-v8a'; then echo "unexpected 64-bit libs in 32-bit APK"; exit 1; fi
+            fi
+            gh release upload "$TAG" "$OUT" --clobber --repo "$GITHUB_REPOSITORY"
+          done
+          # Keep the previous generic asset name pointing at the 64-bit build
+          # so existing README/download links keep working.
+          LEGACY="VidGrab-${TAG#v}-release.apk"
+          cp "dist/VidGrab-${TAG#v}-arm64-v8a.apk" "$LEGACY"
+          sha256sum "$LEGACY"
+          gh release upload "$TAG" "$LEGACY" --clobber --repo "$GITHUB_REPOSITORY"

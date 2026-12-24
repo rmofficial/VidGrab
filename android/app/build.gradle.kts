@@ -31,6 +31,17 @@ val hasReleaseKeystore = keystoreProps.getProperty("storeFile") != null
 //   ./gradlew assembleRelease -Pvidgrab.backendUrl=http://10.0.2.2:8000
 val backendUrl = (project.findProperty("vidgrab.backendUrl") as String?) ?: "http://127.0.0.1:8000"
 
+// One APK per CPU architecture keeps each download small for older phones.
+// Build 64-bit (default):  ./gradlew :app:assembleRelease
+// Build 32-bit (old ARM):  ./gradlew :app:assembleRelease -Pvidgrab.targetAbi=armeabi-v7a
+val targetAbi = (project.findProperty("vidgrab.targetAbi") as String?)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: "arm64-v8a"
+require(targetAbi == "arm64-v8a" || targetAbi == "armeabi-v7a") {
+    "Unsupported vidgrab.targetAbi=$targetAbi (expected arm64-v8a or armeabi-v7a)"
+}
+
 android {
     namespace = "com.vidgrab.app"
     compileSdk = 36
@@ -43,10 +54,12 @@ android {
         versionName = "1.4.18"
 
         buildConfigField("String", "DEFAULT_BACKEND_URL", "\"${backendUrl.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "TARGET_ABI", "\"$targetAbi\"")
 
-        // Chaquopy ships a native Python runtime; physical target is 64-bit ARM.
+        // Chaquopy ships a native Python runtime and FFmpeg ships native
+        // executables/libraries, so package only the requested architecture.
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += listOf(targetAbi)
         }
     }
 
@@ -105,7 +118,9 @@ android {
 
 chaquopy {
     defaultConfig {
-        version = "3.14"
+        // Python 3.11 is the last Chaquopy runtime that supports both
+        // arm64-v8a and armeabi-v7a (needed for 32-bit phones like Realme C11).
+        version = "3.11"
         buildPython("python3")
         pip {
             install("starlette==1.10.0")
