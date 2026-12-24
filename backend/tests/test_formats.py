@@ -461,3 +461,44 @@ def test_progressive_and_adaptive_dedupe_keeps_better_stream():
     assert len(mp4) == 1
     assert mp4[0]["source"] == "muxed"
     assert catalog.specs[mp4[0]["id"]].format_selector == "22"
+
+
+def test_html5_media_embed_direct_video_is_offered_with_inferred_quality():
+    info = {
+        "title": "Direct HTML5 page",
+        "extractor": "html5",
+        "extractor_key": "HTML5MediaEmbed",
+        "duration": None,
+        "formats": [
+            {
+                "format_id": "0",
+                "ext": "mp4",
+                "video_ext": "mp4",
+                "audio_ext": "none",
+                "vcodec": None,
+                "acodec": "none",
+                "width": None,
+                "height": None,
+                "url": "https://video-nss.fhcdnmedia.online/token/hV/hV5npB/trailer/1080.mp4",
+                "protocol": "https",
+            }
+        ],
+    }
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+    mp4 = _group(catalog, "mp4")
+    assert mp4 is not None
+    assert len(mp4["options"]) == 1
+    option = mp4["options"][0]
+    assert option["quality_label"] == "1080p Trailer"
+    assert option["height"] == 1080
+    assert option["kind"] == "video"
+    spec = catalog.specs[option["id"]]
+    assert spec.format_selector == "0"
+    assert spec.note == "Preview trailer"
+    # Also offer a single 1080p option for a regular direct video without a /trailer/ path.
+    regular = copy.deepcopy(info)
+    regular["formats"][0]["url"] = "https://cdn.example.com/hV/hV5npB/1080.mp4"
+    regular_catalog = build_format_catalog(regular, ffmpeg_available=True)
+    regular_option = _group(regular_catalog, "mp4")["options"][0]
+    assert regular_option["quality_label"] == "1080p"
+    assert regular_catalog.specs[regular_option["id"]].note == "Video + Audio"

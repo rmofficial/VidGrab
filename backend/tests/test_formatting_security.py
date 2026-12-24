@@ -112,6 +112,7 @@ def test_friendly_platform():
     assert friendly_platform("Instagram") == "Instagram"
     assert friendly_platform("TikTok") == "TikTok"
     assert friendly_platform("Twitter") == "X (Twitter)"
+    assert friendly_platform("HTML5MediaEmbed", "html5") == "Direct video"
     assert friendly_platform("SomeCustomSite") == "SomeCustomSite"
 
 

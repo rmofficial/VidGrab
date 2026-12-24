@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.18** is the current release. It fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available, and adds live conversion progress (percentage + speed) with a faster quality-preserving universal converter. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
+> **Version 1.4.18** is the current release. It fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available, fixes generic direct-video/HTML5 sites (such as faphouse2.com/mirrors) that previously showed “No downloadable formats”, and adds live conversion progress (percentage + speed) with a faster quality-preserving universal converter. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
 
 ---
 
@@ -69,6 +69,7 @@ In addition, VidGrab has dedicated fast paths for:
 
 - **Instagram public posts/reels** — reads Instagram's public embed page (no login/cookies/private API) for a direct progressive MP4. Supports `/p/`, `/reel/`, `/reels/`, `/tv/`, `/share/reel/` and `/username/reel/` links.
 - **PornHub public videos** — reads the page from the regional host you pasted (with fallback hosts) and resolves direct progressive MP4 URLs. **Public, non-premium videos only**; premium/paywalled hosts are never handled and no paywall or DRM is bypassed.
+- **Generic HTML5/direct-video pages** — yt-dlp's `HTML5MediaEmbed` results with unknown codec/dimension metadata (common on faphouse2.com and its mirrors/other HTML5 tube pages) are now recognized as playable muxed video instead of being dropped as “No downloadable formats”. Resolution is inferred from CDN file names such as `/1080.mp4`, and public preview/trailer streams are clearly labelled `Trailer`. Premium/paywalled full videos are not bypassed; only the publicly available stream is offered.
 
 ### 2.2 Fully embedded backend
 
@@ -768,7 +769,7 @@ Test modules:
 | File | Coverage |
 |---|---|
 | `tests/test_api.py` | API contracts, analyze/download flow, pause/resume/cancel, retries/wake, restart persistence, cache/single-flight, gzip, auth, Instagram/PornHub fast paths, progress smoothing |
-| `tests/test_formats.py` | Format catalog, option IDs, quality/size logic |
+| `tests/test_formats.py` | Format catalog, option IDs, quality/size logic, HTML5 direct-video/trailer handling |
 | `tests/test_formatting_security.py` | Text/format helpers, URL validation/SSRF rules, DNS cache, filename sanitization |
 | `tests/test_fast_http.py` | Parallel Range fetch correctness, sidecar resume, Range-ignored fallback, pause persistence, downloader selection hook |
 | `tests/test_instagram.py` | Instagram URL parsing, embed parser, cache, error handling |
@@ -883,9 +884,10 @@ The software is provided "as is", without warranty of any kind, express or impli
 - `www.pornhub.com` links now fall back to the working `fr.pornhub.org` mirror when the `.com` domain is blocked.
 - Added **live conversion progress**: FFmpeg `-progress pipe:1` output is parsed against the probed media duration to expose `conversion_percent` and `conversion_speed` in the job snapshot/stage; the Downloads card and notification show the real conversion percentage and speed instead of a static 99%.
 - **Faster conversion engine:** switched to `superfast` with quality-preserving CRF 21 (below 1440p) / CRF 22 (1440p+), accepted `yuvj420p` H.264 as compatible so it is remuxed bit-for-bit instead of re-encoded, and kept per-stream copying for compatible audio/video.
-- Added regression tests for HLS playlist resolution, `.com` host fallback, conversion progress parsing and live snapshot/UI updates.
+- Fixed generic HTML5/direct-video pages (e.g., faphouse2.com and mirrors) showing “No downloadable formats”: `HTML5MediaEmbed` video streams with unknown codec/dimension metadata are now accepted, resolution is inferred from CDN file names, and public trailers/previews are labelled `Trailer`. Premium/paywalled full videos are never bypassed.
+- Added regression tests for HLS playlist resolution, `.com` host fallback, conversion progress parsing, live snapshot/UI updates and HTML5 direct-video format handling.
 - Retained everything from v1.4.17 and earlier.
-- Tests: **221 passed**.
+- Tests: **222 passed**.
 
 ### v1.4.17 — `versionCode 24`
 - Fixed active format-tab text being invisible in the light theme: the light-theme white background override now applies only to inactive tabs/quick picks, while active ones keep the accent gradient and white text.

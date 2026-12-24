@@ -11,6 +11,7 @@ import re
 import secrets
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 from .formatting import (
     format_size_text,
@@ -195,6 +196,7 @@ class RawFormat:
     abr: float | None
     note: str
     protocol: str = ""
+    preview: bool = False
 
     @property
     def direct_download(self) -> float:
@@ -309,7 +311,44 @@ def _size_info(
     return max(1, int(kbps * 125.0 * seconds)), True
 
 
-def _normalize(raw_formats: list[dict[str, Any]], duration: float | None) -> list[RawFormat]:
+def _infer_height_from_url(url: Any) -> int | None:
+    """Infer a resolution from CDN file names such as ``/trailer/1080.mp4``.
+
+    yt-dlp's generic HTML5 extractor does not read width/height from plain
+    ``<video>`` tags, so many direct-video sites would otherwise lose their
+    quality label. Only well-known resolution suffixes are accepted.
+    """
+    if not isinstance(url, str) or not url:
+        return None
+    path = urlsplit(url).path.lower()
+    match = re.search(
+        r"(?:^|[/_\-])(\d{3,4})p?(?:\.(?:mp4|m4v|mov|webm|mkv|3gp))?$", path
+    )
+    if not match:
+        return None
+    height = int(match.group(1))
+    if 144 <= height <= 4320:
+        return height
+    return None
+
+
+def _is_preview_media_url(url: Any) -> bool:
+    """True for public trailer/preview/teaser files on direct-video sites."""
+    if not isinstance(url, str) or not url:
+        return False
+    path = urlsplit(url).path.lower()
+    return bool(
+        re.search(r"/(?:trailer|trailers|preview|previews|teaser|teasers|sample|samples)/", path)
+        or re.search(r"(?:^|[/_\-])heat-preview(?:[_/\-.]|$)", path)
+    )
+
+
+def _normalize(
+    raw_formats: list[dict[str, Any]],
+    duration: float | None,
+    *,
+    html5_media: bool = False,
+) -> list[RawFormat]:
     normalized: list[RawFormat] = []
     seen_ids: set[str] = set()
     for fmt in raw_formats:
@@ -338,17 +377,24 @@ def _normalize(raw_formats: list[dict[str, Any]], duration: float | None) -> lis
         acodec_raw = fmt.get("acodec")
         vcodec = "" if vcodec_raw in (None, "none") else str(vcodec_raw)
         acodec = "" if acodec_raw in (None, "none") else str(acodec_raw)
+        url = fmt.get("url")
+        video_ext_hint = str(fmt.get("video_ext") or "").strip().lower()
+        direct_html5_video = html5_media and (
+            video_ext_hint in VIDEO_EXTS or ext in VIDEO_EXTS
+        )
 
-        if vcodec_raw == "none":
+        if vcodec_raw == "none" and not direct_html5_video:
             has_video = False
         elif vcodec:
             has_video = True
         else:
-            has_video = bool(fmt.get("height") or fmt.get("width")) or (
-                acodec_raw is None and ext in VIDEO_EXTS
+            has_video = (
+                direct_html5_video
+                or bool(fmt.get("height") or fmt.get("width"))
+                or (acodec_raw is None and ext in VIDEO_EXTS)
             )
 
-        if acodec_raw == "none":
+        if acodec_raw == "none" and not direct_html5_video:
             has_audio = False
         elif acodec:
             has_audio = True
@@ -361,6 +407,14 @@ def _normalize(raw_formats: list[dict[str, Any]], duration: float | None) -> lis
             else:
                 has_audio = True
 
+        if direct_html5_video:
+            # yt-dlp's HTML5MediaEmbed reports acodec="none" when it only saw a
+            # plain <video>/<source> tag, even though muxed MP4 files have
+            # audio. Treating it as a normal muxed video keeps the public
+            # stream downloadable instead of dropping it as "no formats".
+            has_video = True
+            has_audio = True
+
         if has_video and not (fmt.get("height") or fmt.get("width")) and ext in AUDIO_EXTS:
             has_video = False
             has_audio = True
@@ -369,10 +423,15 @@ def _normalize(raw_formats: list[dict[str, Any]], duration: float | None) -> lis
 
         width = _pos_int(fmt.get("width"))
         height = _pos_int(fmt.get("height"))
+        if height is None and not width:
+            height = _infer_height_from_url(url)
         fps = _num(fmt.get("fps"))
         audio_only = has_audio and not has_video
+        size_fmt = fmt
+        if width != _pos_int(fmt.get("width")) or height != _pos_int(fmt.get("height")):
+            size_fmt = {**fmt, "width": width, "height": height}
         size_bytes, size_estimated = _size_info(
-            fmt, duration, audio_only=audio_only, has_audio=has_audio
+            size_fmt, duration, audio_only=audio_only, has_audio=has_audio
         )
 
         tbr = _num(fmt.get("tbr"))
@@ -399,6 +458,7 @@ def _normalize(raw_formats: list[dict[str, Any]], duration: float | None) -> lis
                 abr=abr,
                 note=note,
                 protocol=protocol,
+                preview=_is_preview_media_url(url),
             )
         )
     return normalized
@@ -496,7 +556,13 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
     if not isinstance(raw_list, list) or not raw_list:
         # Some extractors return a single format at the top level.
         raw_list = [info] if info.get("url") or info.get("ext") else []
-    formats = _normalize([f for f in raw_list if isinstance(f, dict)], duration)
+    extractor_key = str(info.get("extractor_key") or info.get("extractor") or "").strip().lower()
+    html5_media = extractor_key in {"html5mediaembed", "html5"}
+    formats = _normalize(
+        [f for f in raw_list if isinstance(f, dict)],
+        duration,
+        html5_media=html5_media,
+    )
 
     progressive = [f for f in formats if f.has_video and f.has_audio]
     video_only = [f for f in formats if f.has_video and not f.has_audio]
@@ -521,6 +587,8 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
     for fmt in progressive:
         out_ext = fmt.ext if fmt.ext in VIDEO_EXTS else "mp4"
         quality_px, q_label, tier_name, resolution_text, token, key_token = _quality_identity(fmt)
+        if fmt.preview and q_label:
+            q_label = f"{q_label} Trailer"
         band = fmt.fps_band
         fps_display = fmt.fps_display
         quality = f"{q_label}{band}" if band == 60 and quality_px > 0 else q_label
@@ -548,7 +616,7 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
             needs_ffmpeg=False,
             bitrate_kbps=int(round(kbps)) if kbps else None,
             file_tag=quality,
-            note="Video + Audio",
+            note="Preview trailer" if fmt.preview else "Video + Audio",
             rank=(
                 fmt.direct_download,
                 _video_codec_pref(fmt.vcodec) + _audio_codec_pref(fmt.acodec),

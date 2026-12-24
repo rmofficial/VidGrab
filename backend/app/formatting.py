@@ -48,6 +48,8 @@ _VIEW_WORDS: dict[str, str] = {
     "mxplayer": "MX Player",
     "hotstar": "Disney+ Hotstar",
     "generic": "Direct link",
+    "html5": "Direct video",
+    "html5mediaembed": "Direct video",
 }
 
 
