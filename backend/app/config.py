@@ -142,32 +142,49 @@ class Settings:
         ffmpeg_location = _env_str("VIDGRAB_FFMPEG_LOCATION") or None
         proxy = _env_str("VIDGRAB_PROXY") or None
 
-        # Solving YouTube's JS challenges needs a JS runtime plus the
-        # yt-dlp-ejs solver and adds several seconds on phones. Direct stream
-        # extraction works without it, so runtimes are opt-in:
-        #   VIDGRAB_JS_RUNTIMES=node        (or deno / quickjs / bun)
-        #   VIDGRAB_JS_RUNTIMES=auto        (enable whatever is installed)
+        # yt-dlp needs a JavaScript runtime (plus yt-dlp-ejs) to solve
+        # YouTube's JS challenges for its public-video player clients. The
+        # Android launcher bundles QuickJS-ng under jniLibs and enables it
+        # automatically; on other setups a runtime can be configured or
+        # auto-detected:
+        #   VIDGRAB_JS_RUNTIMES=node        (or deno / quickjs / bun / auto)
+        #   VIDGRAB_JS_RUNTIME_OPTIONS={"quickjs":{"path":"/path/to/qjs"}}
+        #   VIDGRAB_QUICKJS_PATH=/path/to/qjs
         runtime_options = _env_json("VIDGRAB_JS_RUNTIME_OPTIONS", {})
+        quickjs_env_path = _env_str("VIDGRAB_QUICKJS_PATH")
+        if quickjs_env_path:
+            quickjs_options = runtime_options.get("quickjs")
+            quickjs_options = dict(quickjs_options) if isinstance(quickjs_options, dict) else {}
+            quickjs_options.setdefault("path", quickjs_env_path)
+            runtime_options = {**runtime_options, "quickjs": quickjs_options}
         explicit_runtimes = [name.lower() for name in _env_list("VIDGRAB_JS_RUNTIMES", [])]
         runtime_names: list[str] = []
-        if explicit_runtimes and explicit_runtimes != ["auto"]:
-            runtime_names = [
-                name for name in explicit_runtimes
-                if name in {"deno", "node", "quickjs", "bun"}
-            ]
-        elif explicit_runtimes == ["auto"]:
+
+        def executable_path(options: Any) -> bool:
+            if not isinstance(options, dict):
+                return False
+            raw_path = options.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                return False
+            candidate = Path(raw_path).expanduser()
+            return candidate.is_file() and os.access(candidate, os.X_OK)
+
+        if "auto" in explicit_runtimes:
             for runtime_name, binary_name in (
                 ("deno", "deno"),
                 ("node", "node"),
                 ("quickjs", "qjs"),
                 ("bun", "bun"),
             ):
-                if shutil.which(binary_name):
+                if shutil.which(binary_name) or executable_path(runtime_options.get(runtime_name)):
                     runtime_names.append(runtime_name)
+        for name in explicit_runtimes:
+            if name in {"deno", "node", "quickjs", "bun"} and name not in runtime_names:
+                runtime_names.append(name)
         js_runtimes: dict[str, Any] = {}
         for runtime in runtime_names:
             options = runtime_options.get(runtime, {})
-            js_runtimes[runtime] = options if isinstance(options, dict) else {}
+            js_runtimes[runtime] = dict(options) if isinstance(options, dict) else {}
 
         return cls(
             data_dir=data_dir,

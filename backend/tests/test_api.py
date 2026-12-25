@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
+import json
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -195,6 +198,7 @@ def make_client(
     ffmpeg: bool = True,
     retry_base_delay: float = 0.01,
     retry_window_seconds: int = 3600,
+    js_runtimes: dict | None = None,
 ):
     monkeypatch.setattr("app.main.detect_ffmpeg", lambda settings: (ffmpeg, "ffmpeg version fake" if ffmpeg else None))
     monkeypatch.setattr("app.analyzer.YoutubeDL", FakeAnalyzeYDL)
@@ -209,6 +213,7 @@ def make_client(
         download_retry_base_delay=retry_base_delay,
         download_retry_max_delay=max(0.02, retry_base_delay * 2),
         download_retry_window_seconds=retry_window_seconds,
+        js_runtimes=js_runtimes or {},
     )
     app = create_app(settings)
     with TestClient(app) as client:
@@ -1138,6 +1143,180 @@ def test_settings_from_env_reads_and_clamps_tuning(monkeypatch, tmp_path):
     opts = settings.yt_dlp_common_options()
     assert opts["socket_timeout"] == 12
     assert opts["retries"] == 3
+
+
+def test_settings_enable_configured_quickjs_runtime(monkeypatch, tmp_path):
+    qjs = tmp_path / "libqjs-bin.so"
+    qjs.write_text("#!/bin/sh\n")
+    qjs.chmod(0o755)
+    monkeypatch.setenv("VIDGRAB_JS_RUNTIMES", "quickjs")
+    monkeypatch.setenv("VIDGRAB_JS_RUNTIME_OPTIONS", json.dumps({"quickjs": {"path": str(qjs)}}))
+    monkeypatch.delenv("VIDGRAB_QUICKJS_PATH", raising=False)
+    settings = Settings.from_env()
+    assert settings.js_runtimes == {"quickjs": {"path": str(qjs)}}
+    opts = settings.yt_dlp_common_options()
+    assert opts["js_runtimes"] == {"quickjs": {"path": str(qjs)}}
+    assert opts["extractor_args"]["youtube"]["skip"] == ["dash", "hls", "translated_subs"]
+
+
+def test_settings_auto_detects_quickjs_from_env_path(monkeypatch, tmp_path):
+    qjs = tmp_path / "qjs"
+    qjs.write_text("#!/bin/sh\n")
+    qjs.chmod(0o755)
+    monkeypatch.setenv("VIDGRAB_JS_RUNTIMES", "auto")
+    monkeypatch.delenv("VIDGRAB_JS_RUNTIME_OPTIONS", raising=False)
+    monkeypatch.setenv("VIDGRAB_QUICKJS_PATH", str(qjs))
+    monkeypatch.setattr("app.config.shutil.which", lambda name: None)
+    settings = Settings.from_env()
+    assert settings.js_runtimes == {"quickjs": {"path": str(qjs)}}
+
+
+def test_embedded_launcher_enables_bundled_quickjs(monkeypatch, tmp_path):
+    server_path = (
+        Path(__file__).resolve().parents[2]
+        / "android"
+        / "app"
+        / "src"
+        / "main"
+        / "python"
+        / "vidgrab_server.py"
+    )
+    spec = importlib.util.spec_from_file_location("vidgrab_server_test", server_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    native = tmp_path / "native"
+    native.mkdir()
+    qjs_bin = native / "libqjs-bin.so"
+    qjs_lib = native / "libqjs.so"
+    qjs_bin.write_text("bin")
+    qjs_lib.write_text("lib")
+    for name in (
+        "VIDGRAB_JS_RUNTIMES",
+        "VIDGRAB_JS_RUNTIME_OPTIONS",
+        "VIDGRAB_QUICKJS_PATH",
+        "LD_LIBRARY_PATH",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    assert module._configure_quickjs_runtime(native) is True
+    assert os.environ["VIDGRAB_JS_RUNTIMES"] == "quickjs"
+    assert json.loads(os.environ["VIDGRAB_JS_RUNTIME_OPTIONS"]) == {
+        "quickjs": {"path": str(qjs_bin)}
+    }
+    assert os.environ["VIDGRAB_QUICKJS_PATH"] == str(qjs_bin)
+    assert str(native) in os.environ["LD_LIBRARY_PATH"].split(":")
+    settings = Settings.from_env()
+    assert settings.js_runtimes == {"quickjs": {"path": str(qjs_bin)}}
+
+    # A missing bundled runtime leaves the environment untouched.
+    for name in ("VIDGRAB_JS_RUNTIMES", "VIDGRAB_JS_RUNTIME_OPTIONS", "VIDGRAB_QUICKJS_PATH", "LD_LIBRARY_PATH"):
+        os.environ.pop(name, None)
+    assert module._configure_quickjs_runtime(tmp_path / "missing") is False
+    assert "VIDGRAB_JS_RUNTIMES" not in os.environ
+
+    # An explicit non-QuickJS runtime is not overridden.
+    monkeypatch.setenv("VIDGRAB_JS_RUNTIMES", "node")
+    explicit = json.dumps({"node": {"path": "/opt/node"}})
+    monkeypatch.setenv("VIDGRAB_JS_RUNTIME_OPTIONS", explicit)
+    assert module._configure_quickjs_runtime(native) is True
+    assert os.environ["VIDGRAB_JS_RUNTIMES"] == "node"
+    assert os.environ["VIDGRAB_JS_RUNTIME_OPTIONS"] == explicit
+    os.environ.pop("VIDGRAB_QUICKJS_PATH", None)
+    os.environ.pop("LD_LIBRARY_PATH", None)
+
+
+def test_youtube_fast_visionos_options_does_not_mutate_base():
+    from app import youtube
+
+    base = {
+        "extractor_args": {
+            "youtube": {"skip": ["dash", "hls", "translated_subs"]},
+            "generic": {"impersonate": True},
+        },
+        "js_runtimes": {"quickjs": {"path": "/fake/libqjs-bin.so"}},
+    }
+    fast = youtube.fast_visionos_options(base)
+    assert fast["extractor_args"]["youtube"]["player_client"] == ["visionos"]
+    assert fast["extractor_args"]["youtube"]["skip"] == ["dash", "hls", "translated_subs"]
+    assert fast["extractor_args"]["generic"] == {"impersonate": True}
+    assert fast["js_runtimes"] == {"quickjs": {"path": "/fake/libqjs-bin.so"}}
+    assert "player_client" not in base["extractor_args"]["youtube"]
+    assert youtube.is_youtube_url("https://www.youtube.com/watch?v=test1234567")
+    assert youtube.is_youtube_url("https://youtu.be/test1234567")
+    assert youtube.is_youtube_url("https://music.youtube.com/watch?v=test1234567")
+    assert not youtube.is_youtube_url("https://example.com/watch?v=test1234567")
+
+
+def test_analyze_youtube_retries_with_js_clients_after_bot_check(tmp_path, monkeypatch):
+    js = {"quickjs": {"path": "/fake/libqjs-bin.so"}}
+
+    class BotCheckingYDL(FakeAnalyzeYDL):
+        attempts: list[dict] = []
+
+        def extract_info(self, url, download=False):
+            type(self).attempts.append(copy.deepcopy(self.opts))
+            youtube_args = (self.opts.get("extractor_args") or {}).get("youtube") or {}
+            if youtube_args.get("player_client") == ["visionos"]:
+                raise RuntimeError(
+                    "ERROR: [youtube] test1234567: Sign in to confirm you're not a bot. "
+                    "Use --cookies-from-browser or --cookies for the authentication."
+                )
+            return super().extract_info(url, download)
+
+    with make_client(tmp_path, monkeypatch, js_runtimes=js) as (client, _app):
+        monkeypatch.setattr("app.analyzer.YoutubeDL", BotCheckingYDL)
+        health = client.get("/api/v1/health").json()
+        assert health["js_runtimes_enabled"] == ["quickjs"]
+        assert health["fast_mode"] is False
+
+        data = _analyze(client)
+        assert data["title"].startswith("Sample Video")
+        assert len(BotCheckingYDL.attempts) == 2
+        first, second = BotCheckingYDL.attempts
+        assert first["extractor_args"]["youtube"]["player_client"] == ["visionos"]
+        assert "player_client" not in second["extractor_args"]["youtube"]
+        assert second["js_runtimes"] == js
+        assert first["js_runtimes"] == js
+
+
+def test_download_youtube_retries_with_js_clients_after_bot_check(tmp_path, monkeypatch):
+    js = {"quickjs": {"path": "/fake/libqjs-bin.so"}}
+
+    class BotCheckingDownloadYDL(FakeDownloadYDL):
+        attempts: list[dict] = []
+
+        def extract_info(self, url, download=True):
+            type(self).attempts.append(
+                {
+                    "extractor_args": copy.deepcopy(self.opts.get("extractor_args") or {}),
+                    "js_runtimes": copy.deepcopy(self.opts.get("js_runtimes")),
+                }
+            )
+            youtube_args = (self.opts.get("extractor_args") or {}).get("youtube") or {}
+            if youtube_args.get("player_client") == ["visionos"]:
+                raise RuntimeError(
+                    "ERROR: [youtube] test1234567: Sign in to confirm you're not a bot."
+                )
+            return super().extract_info(url, download)
+
+    with make_client(tmp_path, monkeypatch, js_runtimes=js) as (client, _app):
+        monkeypatch.setattr("app.jobs.YoutubeDL", BotCheckingDownloadYDL)
+        analysis = _analyze(client)
+        option = _find_option(analysis, "mp4", "1080p")
+        r = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": option["id"]},
+        )
+        assert r.status_code == 200, r.text
+        job = _wait_for_job(client, r.json()["job_id"])
+        assert job["status"] == "ready", job
+        assert len(BotCheckingDownloadYDL.attempts) == 2
+        first, second = BotCheckingDownloadYDL.attempts
+        assert first["extractor_args"]["youtube"]["player_client"] == ["visionos"]
+        assert "player_client" not in second["extractor_args"]["youtube"]
+        assert second["js_runtimes"] == js
 
 
 def test_analyzer_cache_evicts_lru_and_purges_expired(tmp_path, monkeypatch):

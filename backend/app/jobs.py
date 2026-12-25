@@ -19,6 +19,7 @@ from typing import Any
 from . import instagram as instagram_fast
 from . import pornhub as pornhub_fast
 from . import tvcompat
+from . import youtube
 from .analyzer import AnalysisRecord
 from .config import Settings
 from .errors import (
@@ -1056,11 +1057,45 @@ class JobManager:
             ydl_options["format"] = "best"
 
         youtube_dl = _youtube_dl_class()
-        with youtube_dl(ydl_options) as ydl:
-            if fast_info is not None:
-                info = ydl.process_ie_result(fast_info, download=True)
-            else:
-                info = ydl.extract_info(job.url, download=True)
+        download_attempts: list[dict[str, Any]] = []
+        if (
+            fast_info is None
+            and youtube.is_youtube_url(job.url)
+            and self.settings.js_runtimes
+        ):
+            download_attempts.append(youtube.fast_visionos_options(ydl_options))
+        download_attempts.append(ydl_options)
+        for index, attempt_options in enumerate(download_attempts):
+            has_fallback = index + 1 < len(download_attempts)
+            try:
+                with youtube_dl(attempt_options) as ydl:
+                    if fast_info is not None:
+                        info = ydl.process_ie_result(fast_info, download=True)
+                    else:
+                        info = ydl.extract_info(job.url, download=True)
+                break
+            except Exception as exc:
+                if (
+                    has_fallback
+                    and job.downloaded_bytes == 0
+                    and not job.cancel_event.is_set()
+                    and not job.pause_event.is_set()
+                ):
+                    code, _message = friendly_ytdlp_error(
+                        exc,
+                        cookies_configured=bool(
+                            self.settings.cookies_file and self.settings.cookies_file.is_file()
+                        ),
+                        during_download=True,
+                    )
+                    if code in youtube.YOUTUBE_FAST_RETRY_CODES:
+                        logger.info(
+                            "Job %s: YouTube fast client failed (%s); retrying with JS challenge clients",
+                            job.id,
+                            code,
+                        )
+                        continue
+                raise
 
         if job.cancel_event.is_set():
             raise DownloadCancelled()

@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from . import instagram as instagram_fast
 from . import pornhub as pornhub_fast
+from . import youtube
 from .config import Settings
 from .errors import AppError, describe_exception_for_log, friendly_ytdlp_error
 from .formatting import (
@@ -448,8 +449,8 @@ class Analyzer:
                 )
 
         if info is None:
-            options = self.settings.yt_dlp_common_options()
-            options.update(
+            base_options = self.settings.yt_dlp_common_options()
+            base_options.update(
                 {
                     "skip_download": True,
                     # A single video page can include a playlist parameter; only
@@ -457,25 +458,60 @@ class Analyzer:
                     "playlist_items": "1",
                 }
             )
+            attempt_options: list[dict[str, Any]] = []
+            if youtube.is_youtube_url(url) and self.settings.js_runtimes:
+                # Fast path: visionos needs no JS challenge. If YouTube asks it
+                # for a sign-in check, retry with the JS-enabled default clients
+                # (tv_samsung + visionos) using the bundled QuickJS runtime.
+                attempt_options.append(youtube.fast_visionos_options(base_options))
+            attempt_options.append(base_options)
 
-            try:
-                youtube_dl = _youtube_dl_class()
-                with youtube_dl(options) as ydl:
-                    info = self._extract_info(ydl, url)
-            except AppError as exc:
-                if instagram_failure is not None and exc.code in _INSTAGRAM_FALLBACK_CODES:
-                    raise AppError(422, instagram_failure.code, instagram_failure.message) from exc
-                if pornhub_failure is not None and exc.code in _PORNHUB_FALLBACK_CODES:
-                    raise AppError(422, pornhub_failure.code, pornhub_failure.message) from exc
-                raise
-            except Exception as exc:
-                logger.warning("yt-dlp setup failed: %s", describe_exception_for_log(exc))
-                error = self._friendly_error(exc)
-                if instagram_failure is not None and error.code in _INSTAGRAM_FALLBACK_CODES:
-                    raise AppError(422, instagram_failure.code, instagram_failure.message) from exc
-                if pornhub_failure is not None and error.code in _PORNHUB_FALLBACK_CODES:
-                    raise AppError(422, pornhub_failure.code, pornhub_failure.message) from exc
-                raise error from exc
+            for index, options in enumerate(attempt_options):
+                has_fallback = index + 1 < len(attempt_options)
+                try:
+                    youtube_dl = _youtube_dl_class()
+                    with youtube_dl(options) as ydl:
+                        info = self._extract_info(ydl, url)
+                    if (
+                        has_fallback
+                        and isinstance(info, dict)
+                        and not _is_playlist_like(info)
+                        and not info.get("formats")
+                    ):
+                        logger.info(
+                            "YouTube visionos client returned no formats; retrying with JS challenge clients"
+                        )
+                        info = None
+                        continue
+                    break
+                except AppError as exc:
+                    if has_fallback and exc.code in youtube.YOUTUBE_FAST_RETRY_CODES:
+                        logger.info(
+                            "YouTube visionos client failed (%s); retrying with JS challenge clients",
+                            exc.code,
+                        )
+                        info = None
+                        continue
+                    if instagram_failure is not None and exc.code in _INSTAGRAM_FALLBACK_CODES:
+                        raise AppError(422, instagram_failure.code, instagram_failure.message) from exc
+                    if pornhub_failure is not None and exc.code in _PORNHUB_FALLBACK_CODES:
+                        raise AppError(422, pornhub_failure.code, pornhub_failure.message) from exc
+                    raise
+                except Exception as exc:
+                    error = self._friendly_error(exc)
+                    if has_fallback and error.code in youtube.YOUTUBE_FAST_RETRY_CODES:
+                        logger.info(
+                            "YouTube visionos client failed (%s); retrying with JS challenge clients",
+                            error.code,
+                        )
+                        info = None
+                        continue
+                    logger.warning("yt-dlp setup failed: %s", describe_exception_for_log(exc))
+                    if instagram_failure is not None and error.code in _INSTAGRAM_FALLBACK_CODES:
+                        raise AppError(422, instagram_failure.code, instagram_failure.message) from exc
+                    if pornhub_failure is not None and error.code in _PORNHUB_FALLBACK_CODES:
+                        raise AppError(422, pornhub_failure.code, pornhub_failure.message) from exc
+                    raise error from exc
 
         if _is_playlist_like(info):
             raise AppError(

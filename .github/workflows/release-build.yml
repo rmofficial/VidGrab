@@ -77,6 +77,12 @@ jobs:
               if ! echo "$LIBS" | grep -qw 'armeabi-v7a'; then echo "missing armeabi-v7a libs"; exit 1; fi
               if echo "$LIBS" | grep -qw 'arm64-v8a'; then echo "unexpected 64-bit libs in 32-bit APK"; exit 1; fi
             fi
+            for QJS_FILE in libqjs.so libqjs-bin.so; do
+              if ! unzip -Z1 "$OUT" | grep -qx "lib/$ABI/$QJS_FILE"; then
+                echo "missing lib/$ABI/$QJS_FILE in $OUT"
+                exit 1
+              fi
+            done
             gh release upload "$TAG" "$OUT" --clobber --repo "$GITHUB_REPOSITORY"
           done
           # Keep the previous generic asset name pointing at the 64-bit build

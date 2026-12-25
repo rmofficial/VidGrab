@@ -12,6 +12,7 @@ from a dedicated background thread so the Android UI thread is never blocked.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -272,6 +273,61 @@ def _save_ffmpeg_version(version: str | None) -> None:
         logger.debug("Could not cache FFmpeg version", exc_info=True)
 
 
+def _configure_quickjs_runtime(native: Path) -> bool:
+    """Enable the bundled QuickJS-ng binary for yt-dlp's JS challenge solver.
+
+    yt-dlp 2026.12.x only uses its ``tv_samsung`` YouTube client (needed to
+    avoid the sign-in/bot check on many public videos) when a supported JS
+    runtime is available. The APK ships QuickJS-ng as an executable native
+    library (``libqjs-bin.so``) plus its shared library (``libqjs.so``), which
+    Android extracts into ``nativeLibraryDir``. Point yt-dlp at it unless the
+    user explicitly configured another runtime.
+    """
+    qjs_bin = native / "libqjs-bin.so"
+    qjs_lib = native / "libqjs.so"
+    if not (qjs_bin.is_file() and qjs_lib.is_file()):
+        logger.warning(
+            "Bundled QuickJS runtime not found (bin=%s, lib=%s)",
+            qjs_bin.is_file(),
+            qjs_lib.is_file(),
+        )
+        return False
+
+    # qjs is dynamically linked against libqjs.so and has a Termux RUNPATH;
+    # the app's nativeLibraryDir must be searchable by the linker.
+    ld_parts = [part for part in os.environ.get("LD_LIBRARY_PATH", "").split(":") if part]
+    native_str = str(native)
+    if native_str not in ld_parts:
+        ld_parts.insert(0, native_str)
+        os.environ["LD_LIBRARY_PATH"] = ":".join(ld_parts)
+
+    if not os.environ.get("VIDGRAB_JS_RUNTIMES", "").strip():
+        os.environ["VIDGRAB_JS_RUNTIMES"] = "quickjs"
+    selected = [
+        part.strip().lower()
+        for part in os.environ.get("VIDGRAB_JS_RUNTIMES", "").split(",")
+        if part.strip()
+    ]
+    if "quickjs" in selected or "auto" in selected:
+        runtime_options: dict[str, object] = {}
+        raw_options = os.environ.get("VIDGRAB_JS_RUNTIME_OPTIONS", "").strip()
+        if raw_options:
+            try:
+                parsed = json.loads(raw_options)
+                if isinstance(parsed, dict):
+                    runtime_options = parsed
+            except (TypeError, ValueError):
+                runtime_options = {}
+        quickjs_options = runtime_options.get("quickjs")
+        quickjs_options = dict(quickjs_options) if isinstance(quickjs_options, dict) else {}
+        quickjs_options.setdefault("path", str(qjs_bin))
+        runtime_options["quickjs"] = quickjs_options
+        os.environ["VIDGRAB_JS_RUNTIME_OPTIONS"] = json.dumps(runtime_options)
+    os.environ["VIDGRAB_QUICKJS_PATH"] = str(qjs_bin)
+    logger.info("Bundled QuickJS runtime enabled (%s)", qjs_bin)
+    return True
+
+
 def _configure_runtime(
     native_lib_dir: str,
     data_dir: str,
@@ -365,6 +421,8 @@ def _configure_runtime(
             ffmpeg_zip.is_file(),
             ffmpeg_bin.is_file(),
         )
+
+    _configure_quickjs_runtime(native)
 
     if not os.environ.get("YTDLP_COOKIES_FILE"):
         candidates = [
