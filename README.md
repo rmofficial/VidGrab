@@ -36,7 +36,7 @@
 
 ## 1. Overview
 
-VidGrab is a complete Android video downloader with **no external setup required**. Everything it needs — the Python runtime, the Starlette/Uvicorn API server, yt-dlp, its JavaScript challenge solver package, and FFmpeg with all required shared libraries — is bundled inside the APK.
+VidGrab is a complete Android video downloader with **no external setup required**. Everything it needs — the Python runtime, the Starlette/Uvicorn API server, yt-dlp, its JavaScript challenge solver package and the **QuickJS-ng 0.19.0** runtime that executes it, and FFmpeg with all required shared libraries — is bundled inside the APK.
 
 When the app launches, its built-in backend starts on `127.0.0.1:8000`. The app's own WebView UI talks only to that local server. There is no Termux dependency, no PC, no terminal, no separate Python or FFmpeg installation, and no account or login required.
 
@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.18** is the current release. It fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available, fixes generic direct-video/HTML5 sites (such as faphouse2.com/mirrors) that previously showed “No downloadable formats”, adds live conversion progress (percentage + speed) with a faster quality-preserving universal converter, and ships separate **64-bit (`arm64-v8a`)** and **32-bit (`armeabi-v7a`)** APKs so older phones such as Realme C11 work properly. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
+> **Version 1.4.18** is the current release. It fixes YouTube public-video fetching by bundling **QuickJS-ng 0.19.0** for yt-dlp's JavaScript challenge solver, with a fast `visionos` attempt that automatically falls back to the JS-enabled default clients when YouTube asks for a sign-in/bot check. It also fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available, fixes generic direct-video/HTML5 sites (such as faphouse2.com/mirrors) that previously showed “No downloadable formats”, adds live conversion progress (percentage + speed) with a faster quality-preserving universal converter, and ships separate **64-bit (`arm64-v8a`)** and **32-bit (`armeabi-v7a`)** APKs so older phones such as Realme C11 work properly. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
 
 ---
 
@@ -76,6 +76,7 @@ In addition, VidGrab has dedicated fast paths for:
 - Python 3.11 runtime via **Chaquopy 17.2.0**, packaged in the APK (the last Chaquopy runtime supporting both 64-bit and 32-bit ARM).
 - **Starlette 1.10.0 + Uvicorn 0.58.0** local API on `127.0.0.1:8000`.
 - **yt-dlp 2026.12.12 + yt-dlp-ejs 0.9.0** for extraction and downloading.
+- **QuickJS-ng 0.19.0** (`qjs` + `libqjs.so`) bundled for both ABIs so yt-dlp's YouTube JS challenge solver runs on-device without cookies.
 - **FFmpeg 7.1.1 + FFprobe** CLI binaries and shared libraries, extracted on first use.
 - The embedded server starts as soon as the app process is created (`VidGrabApplication.onCreate()`), before the WebView finishes loading.
 - `/api/v1/health` answers immediately; FFmpeg extraction and yt-dlp warm-up run on background threads.
@@ -106,7 +107,7 @@ Compatible streams are stream-copied (remuxed) without re-encoding. Full-range `
 - Preview is valid for **30 minutes** with a countdown and a **Refresh formats** action on expiry.
 - Repeated analyses of the same link are served from a **15-minute URL cache** (LRU, up to 512 entries) with a new preview ID and an `Instant` badge.
 - Concurrent analyses of the same link are de-duplicated (single-flight).
-- YouTube analysis skips unnecessary DASH/HLS manifest fetches; the JS challenge solver is **disabled by default** (fast mode), and can be enabled with a configured JS runtime if needed.
+- YouTube analysis skips unnecessary DASH/HLS manifest fetches. It tries the fast JS-less `visionos` client first; if YouTube asks for a sign-in/bot check or returns no formats, it automatically retries with yt-dlp's JS-enabled default clients (`tv_samsung` + `visionos`) using the bundled **QuickJS-ng 0.19.0** runtime, so public videos work without cookies.
 - Analyze socket timeout 12 s, 1 retry.
 - Public DNS answers used for URL validation are cached per host for **5 minutes** (LRU, 256 hosts); blocked/private answers are never cached.
 
@@ -513,8 +514,9 @@ All settings are optional. Defaults below reflect `backend/app/config.py`; copy 
 | `YTDLP_COOKIES_FILE` / `VIDGRAB_COOKIES_FILE` | empty | Netscape cookies file for your own/authorized content |
 | `VIDGRAB_PROXY` | empty | Outbound proxy, e.g. `http://127.0.0.1:8080` |
 | `VIDGRAB_FFMPEG_LOCATION` | empty | Path or directory containing ffmpeg/ffprobe |
-| `VIDGRAB_JS_RUNTIMES` | empty | `node`, `deno`, `quickjs`, `bun`, comma list, or `auto` |
+| `VIDGRAB_JS_RUNTIMES` | empty (Android app sets `quickjs`) | `node`, `deno`, `quickjs`, `bun`, comma list, or `auto` |
 | `VIDGRAB_JS_RUNTIME_OPTIONS` | `{}` | JSON options per runtime, e.g. `{"node":{"path":"/usr/bin/node"}}` |
+| `VIDGRAB_QUICKJS_PATH` | empty (Android app sets bundled path) | Explicit `qjs` executable path used when `quickjs` is selected or with `auto` |
 | `VIDGRAB_DEBUG` | off | Enable debug mode |
 
 ### 7.2 Server and launcher variables
@@ -571,8 +573,8 @@ VidGrab 1.4.18 is published as two signed APKs. Pick the one matching your phone
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
 | File | `VidGrab-1.4.18-arm64-v8a.apk` | `VidGrab-1.4.18-armeabi-v7a.apk` |
-| Size | **60,125,828 bytes** (~57.3 MiB) | **53,516,875 bytes** (~51.0 MiB) |
-| SHA-256 | `d3dde85857a6a3c4886e5ffb416a104ee5be95d02dc61fc52ef45ff085f50192` | `f880646b2bb0b2a54c687db24e87a3494d2b27eec7987a374d76efefa70e5e27` |
+| Size | **60,722,694 bytes** (~57.9 MiB) | **54,059,892 bytes** (~51.6 MiB) |
+| SHA-256 | `3c467b6d9cf546cc4c863b5b1d80211c76258f2df93abef61f5858f395051818` | `f4803af10b82336cf55b40f3f1c275cf79a8b58abf0637477f1e03a9485041af` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
 | Version | `1.4.18` (`versionCode 25`) | `1.4.18` (`versionCode 25`) |
@@ -586,10 +588,10 @@ Download the APKs from the [v1.4.18 GitHub Release](https://github.com/rmofficia
 
 ```bash
 sha256sum VidGrab-1.4.18-arm64-v8a.apk
-# Expected: d3dde85857a6a3c4886e5ffb416a104ee5be95d02dc61fc52ef45ff085f50192
+# Expected: 3c467b6d9cf546cc4c863b5b1d80211c76258f2df93abef61f5858f395051818
 
 sha256sum VidGrab-1.4.18-armeabi-v7a.apk
-# Expected: f880646b2bb0b2a54c687db24e87a3494d2b27eec7987a374d76efefa70e5e27
+# Expected: f4803af10b82336cf55b40f3f1c275cf79a8b58abf0637477f1e03a9485041af
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -624,6 +626,7 @@ The build environment has no adb, physical device or emulator. After installing,
 - [ ] **Settings → About** shows Version `1.4.18`; there is no App updates card or updater option.
 - [ ] Each result option shows one **Download** button beside its numeric size; no External button exists anywhere.
 - [ ] Dark/Light theme switching is instant and the layout remains readable.
+- [ ] A public YouTube link analyzes and downloads without cookies (bundled QuickJS runtime enabled; health shows `js_runtimes_enabled: ["quickjs"]`).
 - [ ] An Instagram public reel/post analyzes quickly and shows MP4 + MP3 options.
 - [ ] A public PornHub regional link shows numeric MP4/MP3 options (public videos only).
 - [ ] Downloaded video plays as H.264/AAC MP4 on the phone and on a TV/player.
@@ -771,6 +774,15 @@ The image is based on `python:3.12-slim`, includes FFmpeg and Node.js, runs as a
 
 The Android app ships FFmpeg 7.1.1 CLI + shared libraries from youtubedl-android 0.18.1 for both ABIs (`arm64-v8a` and `armeabi-v7a`), repacked with the required Termux base libraries (`libc++_shared.so`, `libcrypto.so.3`, `libexpat.so.1.*` / `libexpat.so.1.11.1` on 64-bit and `libexpat.so.1.14.0` on 32-bit, `libandroid-support.so`, `libandroid-posix-semaphore.so`) into `libffmpeg.zip.so`. `useLegacyPackaging = true` and `extractNativeLibs="true"` keep the `.so` binaries executable from `nativeLibraryDir`. The payload is extracted once to `noBackupFilesDir/ffmpeg/` and its content-hash marker prevents re-extraction after updates that ship the same payload. The 32-bit payload was smoke-tested on-device with `ffmpeg -version`, `ffprobe -version` and an H.264/AAC MP4 conversion.
 
+### 10.7 Bundled QuickJS-ng runtime
+
+yt-dlp 2026.12.12 needs a supported JavaScript runtime to solve YouTube's JS challenges and use its default `tv_samsung` public-video client; without one it falls back to the JS-less `visionos` client, which YouTube frequently challenges with “Sign in to confirm you're not a bot”. The APK therefore bundles **QuickJS-ng 0.19.0** from Termux for both ABIs:
+
+- `jniLibs/<abi>/libqjs-bin.so` — the `qjs` executable (renamed so Android packages/extracts it as a native library);
+- `jniLibs/<abi>/libqjs.so` — its shared library dependency.
+
+`useLegacyPackaging = true` extracts both into `nativeLibraryDir`, where Android 10+ allows executing the binary. On startup `_configure_quickjs_runtime()` in `vidgrab_server.py` adds `nativeLibraryDir` to `LD_LIBRARY_PATH` (so `libqjs.so` resolves) and sets `VIDGRAB_JS_RUNTIMES=quickjs` plus `VIDGRAB_JS_RUNTIME_OPTIONS={"quickjs":{"path":".../libqjs-bin.so"}}` unless the user explicitly configured another runtime. The backend then passes `js_runtimes` to yt-dlp, which uses the bundled `yt-dlp-ejs` solver in a temporary script executed by `qjs`. The added size is about 1.2 MB for 64-bit and 0.8 MB for 32-bit. Both the arm64 and arm32 `qjs` binaries were tested on a Termux host to solve YouTube EJS challenges and extract formats; the release workflow also verifies that each APK contains its own ABI's `libqjs.so` and `libqjs-bin.so`.
+
 ---
 
 ## 11. Testing & Verification
@@ -780,14 +792,14 @@ The Android app ships FFmpeg 7.1.1 CLI + shared libraries from youtubedl-android
 ```bash
 cd backend
 .venv/bin/python -m pytest -q
-# 222 passed
+# 228 passed
 ```
 
 Test modules:
 
 | File | Coverage |
 |---|---|
-| `tests/test_api.py` | API contracts, analyze/download flow, pause/resume/cancel, retries/wake, restart persistence, cache/single-flight, gzip, auth, Instagram/PornHub fast paths, progress smoothing |
+| `tests/test_api.py` | API contracts, analyze/download flow, pause/resume/cancel, retries/wake, restart persistence, cache/single-flight, gzip, auth, Instagram/PornHub fast paths, YouTube visionos-to-JS-client fallback, bundled QuickJS env detection, progress smoothing |
 | `tests/test_formats.py` | Format catalog, option IDs, quality/size logic, HTML5 direct-video/trailer handling |
 | `tests/test_formatting_security.py` | Text/format helpers, URL validation/SSRF rules, DNS cache, filename sanitization |
 | `tests/test_fast_http.py` | Parallel Range fetch correctness, sidecar resume, Range-ignored fallback, pause persistence, downloader selection hook |
@@ -809,7 +821,7 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 - `apksigner verify`: signed with certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` (v2 + v3 schemes enabled).
 - Built two signed APKs: `VidGrab-1.4.18-arm64-v8a.apk` and `VidGrab-1.4.18-armeabi-v7a.apk`.
 - Package metadata for both: `versionCode 25`, `versionName 1.4.18`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
-- APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload), backend version `1.4.18`, the PornHub HLS playlist fix, HTML5 direct-video/trailer support, live conversion-progress fields and the faster converter present in the bundled backend.
+- APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.18`, the bundled QuickJS YouTube fix and `visionos`→JS-client fallback, the PornHub HLS playlist fix, HTML5 direct-video/trailer support, live conversion-progress fields and the faster converter present in the bundled backend.
 - Bundled frontend contains the live-speed UI, conversion-progress display and version `1.4.18`.
 
 ### 11.4 Not verified in the build environment
@@ -836,7 +848,7 @@ On Android 13+, allow notifications when asked. If you denied it, enable it late
 The site may have changed its structure. yt-dlp is bundled into the APK, so a new yt-dlp release requires a new app build. Try switching networks, waiting a moment, or choosing another format.
 
 **Bot-check, age restriction or login required**
-For content you are allowed to access, supply your own `cookies.txt` as described in [section 7.4](#74-optional-cookies-ownauthorized-content-only). VidGrab never bypasses DRM, paid content, private accounts or login walls.
+Public YouTube videos are fetched with the bundled QuickJS-ng runtime and automatically retry with yt-dlp's JS-enabled default clients if the fast `visionos` client is challenged. If a public video still shows “Sign-in check required”, wait a moment and try again (YouTube's challenge can be intermittent on some networks). For age-restricted or other content you are allowed to access, supply your own `cookies.txt` as described in [section 7.4](#74-optional-cookies-ownauthorized-content-only). VidGrab never bypasses DRM, paid content, private accounts or login walls.
 
 **Playlist or live stream links**
 Not supported. Provide a link to a single video.
@@ -867,7 +879,7 @@ Use `adb logcat -s VidGrabBackend VidGrabDl` (or filter `adb logcat | grep -i vi
 - The embedded backend runs inside the app process. Force-stopping the app stops it until the app is reopened.
 - Background downloads rely on Android's foreground service. Aggressive OEM battery savers may still pause or kill the process; reopening the app restores state and resume.
 - Instagram fast path supports public single posts/reels only. PornHub fast path supports public non-premium videos only.
-- YouTube bot-check/age-gated content may require your own cookies.
+- Public YouTube videos work without cookies via the bundled QuickJS-ng challenge solver; age-gated or login-restricted content may require your own cookies for content you are authorized to access.
 - File sizes for sources without size/bitrate metadata are estimates marked with `~`; actual sizes can differ.
 - Some formats (merged HD, MKV, MP3) require FFmpeg, which is bundled in the APK but can be unavailable in a standalone server without FFmpeg installed.
 
@@ -900,15 +912,16 @@ The software is provided "as is", without warranty of any kind, express or impli
 ## 16. Release History
 
 ### v1.4.18 — `versionCode 25`
+- **Fixed YouTube public-video fetching:** yt-dlp now gets a supported JavaScript runtime on Android. The APK bundles **QuickJS-ng 0.19.0** (`libqjs-bin.so` + `libqjs.so`) for both `arm64-v8a` and `armeabi-v7a`; the embedded launcher adds `nativeLibraryDir` to `LD_LIBRARY_PATH` and auto-configures `js_runtimes.quickjs`. Analysis/downloads try the fast JS-less `visionos` client first, then automatically retry with yt-dlp's JS-enabled default clients (`tv_samsung` + `visionos`) when YouTube asks for a sign-in/bot check or returns no formats. Public videos work without cookies; cookies remain optional for authorized self-hosted use. The release workflow verifies both QuickJS files in each ABI-specific APK.
 - **32-bit + 64-bit builds:** added a separate `armeabi-v7a` APK for older 32-bit Android phones such as Realme C11, alongside the `arm64-v8a` APK. Both use Chaquopy Python 3.11 (with matching pure-Python packages) and a bundled 32-bit/64-bit FFmpeg 7.1.1 payload, and the release workflow now builds, signs and verifies both APKs.
 - Fixed PornHub downloads failing with “VidGrab couldn't merge or convert this file” when PornHub only exposed HLS formats: the fast path now resolves each HLS `master.m3u8` playlist to its variant media playlist before handing it to yt-dlp, instead of saving playlist text as an `.mp4`.
 - `www.pornhub.com` links now fall back to the working `fr.pornhub.org` mirror when the `.com` domain is blocked.
 - Added **live conversion progress**: FFmpeg `-progress pipe:1` output is parsed against the probed media duration to expose `conversion_percent` and `conversion_speed` in the job snapshot/stage; the Downloads card and notification show the real conversion percentage and speed instead of a static 99%.
 - **Faster conversion engine:** switched to `superfast` with quality-preserving CRF 21 (below 1440p) / CRF 22 (1440p+), accepted `yuvj420p` H.264 as compatible so it is remuxed bit-for-bit instead of re-encoded, and kept per-stream copying for compatible audio/video.
 - Fixed generic HTML5/direct-video pages (e.g., faphouse2.com and mirrors) showing “No downloadable formats”: `HTML5MediaEmbed` video streams with unknown codec/dimension metadata are now accepted, resolution is inferred from CDN file names, and public trailers/previews are labelled `Trailer`. Premium/paywalled full videos are never bypassed.
-- Added regression tests for HLS playlist resolution, `.com` host fallback, conversion progress parsing, live snapshot/UI updates and HTML5 direct-video format handling.
+- Added regression tests for HLS playlist resolution, `.com` host fallback, conversion progress parsing, live snapshot/UI updates, HTML5 direct-video format handling, YouTube client fallback on bot checks (analyze + download), QuickJS env auto-configuration and bundled-runtime detection.
 - Retained everything from v1.4.17 and earlier.
-- Tests: **222 passed**.
+- Tests: **228 passed**.
 
 ### v1.4.17 — `versionCode 24`
 - Fixed active format-tab text being invisible in the light theme: the light-theme white background override now applies only to inactive tabs/quick picks, while active ones keep the accent gradient and white text.
