@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.18** is the current release. It fixes YouTube public-video fetching by bundling **QuickJS-ng 0.19.0** for yt-dlp's JavaScript challenge solver, with a fast `visionos` attempt that automatically falls back to the JS-enabled default clients when YouTube asks for a sign-in/bot check. It also fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available, fixes generic direct-video/HTML5 sites (such as faphouse2.com/mirrors) that previously showed “No downloadable formats”, adds live conversion progress (percentage + speed) with a faster quality-preserving universal converter, and ships separate **64-bit (`arm64-v8a`)** and **32-bit (`armeabi-v7a`)** APKs so older phones such as Realme C11 work properly. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
+> **Version 1.4.18** is the current release. It fixes YouTube public-video fetching by bundling **QuickJS-ng 0.19.0** for yt-dlp's JavaScript challenge solver, with a fast `visionos` attempt that automatically falls back to the JS-enabled default clients when YouTube asks for a sign-in/bot check. It also fixes PornHub downloads that failed with “couldn't merge or convert” when only HLS formats were available, fixes generic direct-video/HTML5 sites (such as faphouse2.com/mirrors) that previously showed “No downloadable formats”, adds live conversion progress (percentage + speed) with a faster quality-preserving universal converter, and ships separate **64-bit (`arm64-v8a`)** and **32-bit (`armeabi-v7a`)** APKs so older phones such as Realme C11 work properly. This build also speeds up downloads (16 parallel connections, range-size probing for sites without a reported size, up to 16 device-save segments), accelerates 4K conversion with Android's **hardware MediaCodec H.264 encoder** (automatic libx264 fallback), and keeps the UI responsive while converting by lowering FFmpeg's CPU priority and reducing polling/DOM/localStorage churn. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
 
 ---
 
@@ -99,7 +99,7 @@ Every video download is delivered as an MP4 playable on phones, desktop players,
 - **AAC-LC** audio, mono/stereo.
 - `moov` atom at the front (`-movflags +faststart`).
 
-Compatible streams are stream-copied (remuxed) without re-encoding. Full-range `yuvj420p` H.264 is accepted as compatible and remuxed bit-for-bit instead of being re-encoded. If only one stream is incompatible, only that stream is re-encoded (`backend/app/tvcompat.py`): a VP9/AV1 video can be converted to H.264 while its already-compatible AAC-LC stereo audio is copied untouched. Conversion targets H.264 Main profile with CRF 21 and preset `superfast` for sources below 1440p or CRF 22 with `superfast` for 1440p+ sources (4K/2K); the pixel-dimension scale filter is only added for odd or unknown dimensions. FFmpeg `-progress pipe:1` is parsed live so the job snapshot reports `conversion_percent`, `conversion_speed` and a stage with the percentage; the Downloads card and notification show conversion progress instead of a static 99%.
+Compatible streams are stream-copied (remuxed) without re-encoding. Full-range `yuvj420p` H.264 is accepted as compatible and remuxed bit-for-bit instead of being re-encoded. If only one stream is incompatible, only that stream is re-encoded (`backend/app/tvcompat.py`): a VP9/AV1 video can be converted to H.264 while its already-compatible AAC-LC stereo audio is copied untouched. Conversion targets H.264 Main profile with CRF 21 and preset `superfast` for sources below 1440p or CRF 22 with `superfast` for 1440p+ sources (4K/2K); the pixel-dimension scale filter is only added for odd or unknown dimensions. On Android, up-to-4K video transcodes first try the device's **hardware H.264 encoder (`h264_mediacodec`)** with a resolution-based bitrate ladder (16 Mbps for 4K, 10 Mbps for 1440p, 6 Mbps for 1080p, etc.) and a 2× buffer; if the device encoder is unavailable or fails, the same job automatically falls back to software `libx264` and the failed encoder is remembered for the rest of the process. 8K sources stay on `libx264` because phone MediaCodec encoders rarely support 8K. FFmpeg runs at lower CPU priority (`nice` 10) so the WebView UI stays responsive, and `-progress pipe:1` is parsed live so the job snapshot reports `conversion_percent`, `conversion_speed` and a stage with the percentage; the Downloads card and notification show conversion progress instead of a static 99%.
 
 ### 2.5 Fast analysis, previews and caching
 
@@ -113,7 +113,8 @@ Compatible streams are stream-copied (remuxed) without re-encoding. Full-range `
 
 ### 2.6 Download manager (FDM-style, v1.4.15)
 
-- **Multi-connection segmented engine** for files ≥ 2 MiB when the server supports HTTP Range (device save; unchanged UI and behavior).
+- **Backend parallel fetch:** up to **16 concurrent HTTP Range connections** per job (configurable 1–32) for direct HTTP(S) streams, 16 parallel fragments for HLS/DASH sources, and a one-byte Range probe so sites that don't report `filesize` also get parallel downloads.
+- **Multi-connection segmented engine** for files ≥ 2 MiB when the server supports HTTP Range (device save; 4 segments for small files up to 16 segments for large files).
 - **Segment-level resume**: per-segment byte progress is stored atomically in a `.part.segments` sidecar, so pause, cancel, network drops, app swipe-away or process restarts resume each segment exactly where it stopped.
 - Automatic **single-stream fallback** if the server ignores Range or returns an inconsistent response.
 - **Live speed and ETA** (EWMA-smoothed) in the UI for both the backend download phase and the device save phase.
@@ -194,7 +195,7 @@ These features were deliberately removed and are not part of the app:
 │    │                                                                  │
 │  DownloadService.kt (foreground dataSync · START_STICKY)              │
 │    ├─ Multi-connection HTTP Range save → Downloads/VidGrab/           │
-│    │   (.part + .part.segments sidecar, 4–8 segments)                 │
+│    │   (.part + .part.segments sidecar, 4–16 segments)                │
 │    └─ TaskWorker retries/backoff + Range resume; WatchWorker polls    │
 │       with backoff, auto-POSTs /resume on resumable backend failures  │
 └────────────────────────────────────────────────────────────────────────┘
@@ -210,7 +211,7 @@ These features were deliberately removed and are not part of the app:
 1. The user pastes, types or shares a link. The app calls `POST /api/v1/analyze`.
 2. The backend checks its URL cache. On a miss, yt-dlp extracts metadata and format options; the backend returns a preview (`analysis_id`, 30-minute TTL) with format groups and selectable options.
 3. The user taps the **Download** button beside a format option. The app sends only `{analysis_id, option_id}` to `POST /api/v1/download`.
-4. The backend validates the option, creates a background job (`job_id`), and starts downloading with yt-dlp (parallel multi-connection HTTP Range fetch for direct files, 8 fragments for segmented sources, 32 MB fallback chunks, retries, resumable `.part` + `.part.segments`). The app polls job status (stages, progress, conversion progress, speed, ETA).
+4. The backend validates the option, creates a background job (`job_id`), and starts downloading with yt-dlp (parallel multi-connection HTTP Range fetch for direct files with up to 16 connections, 16 fragments for segmented sources, 32 MB fallback chunks, retries, resumable `.part` + `.part.segments`). The app polls job status (stages, progress, conversion progress, speed, ETA).
 5. When video processing is needed, `tvcompat.py` verifies streams with FFprobe and remuxes/transcodes to universal H.264/AAC MP4, re-encoding only incompatible streams.
 6. When the job is `ready`, the app queues a device-side save via `DownloadService`. The service streams `/api/v1/jobs/{job_id}/file`, which supports HTTP Range.
 7. `DownloadService` downloads into a private `.part` file — using the multi-connection segmented engine when possible — with progress persisted by `DownloadStore`.
@@ -317,11 +318,11 @@ VidGrab uses a two-stage pipeline: the **backend** fetches and processes the sel
 
 ### 5.1 Backend download stage
 
-- **Parallel Range downloader (`backend/app/fast_http.py`)** — a drop-in `HttpFD` subclass selected by the `vidgrab_parallel_http` option for direct HTTP(S) media streams with a known exact `filesize` ≥ 2 MiB. The file is split into ranges of about 4 MiB (at most 64 chunks) and fetched with up to 8 concurrent HTTP connections (`Range: bytes=start-end`, `Accept-Encoding: identity`). Each worker validates `206 Partial Content` + `Content-Range`, retries transient errors, and writes straight to its byte offset in the preallocated `.part` file with `os.pwrite`.
+- **Parallel Range downloader (`backend/app/fast_http.py`)** — a drop-in `HttpFD` subclass selected by the `vidgrab_parallel_http` option for direct HTTP(S) media streams ≥ 2 MiB. If the extractor did not provide an exact `filesize`, a one-byte `Range: bytes=0-0` request reads the total from `Content-Range` first. The file is split into ranges of about 4 MiB (at most 128 chunks) and fetched with up to **16 concurrent HTTP connections** by default (capped at 32; `Range: bytes=start-end`, `Accept-Encoding: identity`). Each worker validates `206 Partial Content` + `Content-Range`, retries transient errors, and writes straight to its byte offset in the preallocated `.part` file with `os.pwrite`.
 - Per-chunk progress is stored atomically in a `.part.segments` JSON sidecar (`version`, `total`, `{start, end, done}` list) before the file is preallocated and every ~400 ms afterwards, so pause, cancel, network loss or a backend restart resumes each chunk from its saved offset. The sidecar is removed on completion.
-- If the server ignores Range (`200`), returns an inconsistent `Content-Range`, or the range layout is unknown (live/HLS/DASH fragments, `request_data`, explicit Range/section requests, external downloader), the downloader falls back to yt-dlp's original single-stream path.
+- If the server ignores Range (`200`), returns an inconsistent `Content-Range`, the size probe fails, or the range layout is unknown (live/HLS/DASH fragments, `request_data`, explicit Range/section requests, external downloader), the downloader falls back to yt-dlp's original single-stream path.
 - Remaining yt-dlp options:
-  - 8 parallel fragments for segmented sources,
+  - 16 parallel fragments for segmented sources (configurable 1–32),
   - 32 MB ranged HTTP chunks for the single-stream path,
   - 3 download retries and 3 fragment retries,
   - 15 s socket timeout,
@@ -330,10 +331,10 @@ VidGrab uses a two-stage pipeline: the **backend** fetches and processes the sel
 - Job state is saved atomically to `job.json`; active jobs auto-resume after a backend restart.
 - On transient errors, the job enters retrying mode with capped exponential backoff (1 s → 4 s) for up to 24 hours without progress (configurable). `POST /api/v1/jobs/wake` interrupts the backoff immediately.
 - After the retry window is exhausted, the job becomes `failed` with `resumable: true`; partial files are kept for the resumable TTL (default 48 hours) so a later `POST /resume` continues from the same bytes.
-- Video options are passed through `tvcompat.py` to guarantee H.264/AAC MP4 playback. Audio extraction produces M4A (stream copy) or MP3 (192 kbps conversion).
+- Video options are passed through `tvcompat.py` to guarantee H.264/AAC MP4 playback. Up-to-4K transcodes try Android's hardware `h264_mediacodec` encoder first (bitrate-based rate control, automatic per-job fallback to `libx264` and process-wide failure cache), run FFmpeg at low CPU priority, and report live progress. Audio extraction produces M4A (stream copy) or MP3 (192 kbps conversion).
 - Progress reporting uses a `_ProgressState` helper with **70/30 EMA speed smoothing** and an ETA computed from the overall remaining bytes. The EMA resets when switching to the second stream of a merged download.
 
-### 5.2 Device-side segmented engine (v1.4.15, unchanged in v1.4.16)
+### 5.2 Device-side segmented engine
 
 When saving a completed file from the backend, `DownloadService` first probes Range support:
 
@@ -347,8 +348,9 @@ When saving a completed file from the backend, `DownloadService` first probes Ra
 |---|---|
 | < 2 MiB (or no Range support) | 1 (single-stream engine) |
 | 2 MiB – < 8 MiB | 4 |
-| 8 MiB – < 64 MiB | 6 |
-| ≥ 64 MiB | 8 |
+| 8 MiB – < 64 MiB | 8 |
+| 64 MiB – < 256 MiB | 12 |
+| ≥ 256 MiB | 16 |
 
 Each segment is at least 512 KiB long (the segment count is capped so no segment would be shorter than that). Every segment has a 128 KiB copy buffer, opens its own HTTP connection with `Range: bytes=start-end`, and writes directly at its own offset into a preallocated `.part` file using `RandomAccessFile`. Redirects are followed; pause/cancel closes all active segment connections promptly.
 
@@ -381,7 +383,8 @@ Each segment is at least 512 KiB long (the segment count is capped so no segment
 
 - **Device engine:** a shared `SpeedMeter` class computes EWMA-smoothed bytes/second and remaining ETA for both single-stream and segmented downloads. Values are exposed through `getDownloadInfo` (`speedBps`, `etaSeconds`), shown in the save-phase UI as e.g. `2.4 MB/s · 12s left`, and reset to zero/unknown when paused, retrying, completed or cancelled.
 - **Backend:** `_ProgressState` smooths yt-dlp's reported speed with a 70/30 EMA and calculates ETA from remaining bytes. The parallel HTTP downloader reports aggregated multi-connection speed/ETA every 200 ms. FFmpeg conversion emits `-progress pipe:1` blocks that are converted to `conversion_percent` and `conversion_speed` (reported in the job snapshot and stage text). Download values are included in every job snapshot as `speed_bps` and `eta_seconds`.
-- Save-phase polling runs every **500 ms**.
+- Save-phase polling runs every **600 ms**; conversion polling runs every **1.1 s** while processing.
+- **UI responsiveness during conversion:** FFmpeg is lowered to `nice` 10 from the parent process, active-card DOM updates are skipped unless the rendered state actually changed, localStorage persistence of polling ticks is throttled to ~1.2 s, and the progress-bar shimmer uses a compositor-friendly `transform` animation.
 
 ---
 
@@ -501,7 +504,7 @@ All settings are optional. Defaults below reflect `backend/app/config.py`; copy 
 | `VIDGRAB_ANALYSIS_CACHE_MAX_ENTRIES` | `512` (8–2048) | LRU cache size |
 | `VIDGRAB_MAX_CONCURRENT_DOWNLOADS` | `3` (1–16) | Parallel download jobs |
 | `VIDGRAB_MAX_CONCURRENT_ANALYSES` | `4` (1–16) | Parallel analyses |
-| `VIDGRAB_FRAGMENT_DOWNLOADS` | `8` (1–16) | Parallel fragments for segmented sources; also caps parallel Range connections (max 8) |
+| `VIDGRAB_FRAGMENT_DOWNLOADS` | `16` (1–32) | Parallel fragments for segmented sources and backend Range connections (capped at 32) |
 | `VIDGRAB_PARALLEL_HTTP` | `1` (on) | Backend parallel Range downloader for direct HTTP(S) files; `0` forces yt-dlp's single stream |
 | `VIDGRAB_DOWNLOAD_RETRIES` | `3` (0–20) | Download retries |
 | `VIDGRAB_DOWNLOAD_FRAGMENT_RETRIES` | `3` (0–20) | Fragment retries |
@@ -514,6 +517,8 @@ All settings are optional. Defaults below reflect `backend/app/config.py`; copy 
 | `YTDLP_COOKIES_FILE` / `VIDGRAB_COOKIES_FILE` | empty | Netscape cookies file for your own/authorized content |
 | `VIDGRAB_PROXY` | empty | Outbound proxy, e.g. `http://127.0.0.1:8080` |
 | `VIDGRAB_FFMPEG_LOCATION` | empty | Path or directory containing ffmpeg/ffprobe |
+| `VIDGRAB_HARDWARE_ENCODER` | empty (Android app sets `h264_mediacodec`) | Hardware H.264 encoder for up-to-4K transcodes; automatically falls back to libx264 |
+| `VIDGRAB_FFMPEG_NICE` | `10` (0–19) | Lower FFmpeg CPU priority while converting so the UI stays responsive; `0` disables |
 | `VIDGRAB_JS_RUNTIMES` | empty (Android app sets `quickjs`) | `node`, `deno`, `quickjs`, `bun`, comma list, or `auto` |
 | `VIDGRAB_JS_RUNTIME_OPTIONS` | `{}` | JSON options per runtime, e.g. `{"node":{"path":"/usr/bin/node"}}` |
 | `VIDGRAB_QUICKJS_PATH` | empty (Android app sets bundled path) | Explicit `qjs` executable path used when `quickjs` is selected or with `auto` |
@@ -573,8 +578,8 @@ VidGrab 1.4.18 is published as two signed APKs. Pick the one matching your phone
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
 | File | `VidGrab-1.4.18-arm64-v8a.apk` | `VidGrab-1.4.18-armeabi-v7a.apk` |
-| Size | **60,722,694 bytes** (~57.9 MiB) | **54,059,892 bytes** (~51.6 MiB) |
-| SHA-256 | `3c467b6d9cf546cc4c863b5b1d80211c76258f2df93abef61f5858f395051818` | `f4803af10b82336cf55b40f3f1c275cf79a8b58abf0637477f1e03a9485041af` |
+| Size | **60,728,020 bytes** (~57.9 MiB) | **54,066,841 bytes** (~51.6 MiB) |
+| SHA-256 | `ef472e124cfb9cf2dc363dd9ff13166c75f702863d54b4a13e5252eb9ec48b7c` | `9483f17c1d9c12f8eb1b1bb03d433b715afc38465317859b43b6ae9b71f3d448` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
 | Version | `1.4.18` (`versionCode 25`) | `1.4.18` (`versionCode 25`) |
@@ -588,10 +593,10 @@ Download the APKs from the [v1.4.18 GitHub Release](https://github.com/rmofficia
 
 ```bash
 sha256sum VidGrab-1.4.18-arm64-v8a.apk
-# Expected: 3c467b6d9cf546cc4c863b5b1d80211c76258f2df93abef61f5858f395051818
+# Expected: ef472e124cfb9cf2dc363dd9ff13166c75f702863d54b4a13e5252eb9ec48b7c
 
 sha256sum VidGrab-1.4.18-armeabi-v7a.apk
-# Expected: f4803af10b82336cf55b40f3f1c275cf79a8b58abf0637477f1e03a9485041af
+# Expected: 9483f17c1d9c12f8eb1b1bb03d433b715afc38465317859b43b6ae9b71f3d448
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -792,20 +797,20 @@ yt-dlp 2026.12.12 needs a supported JavaScript runtime to solve YouTube's JS cha
 ```bash
 cd backend
 .venv/bin/python -m pytest -q
-# 228 passed
+# 237 passed
 ```
 
 Test modules:
 
 | File | Coverage |
 |---|---|
-| `tests/test_api.py` | API contracts, analyze/download flow, pause/resume/cancel, retries/wake, restart persistence, cache/single-flight, gzip, auth, Instagram/PornHub fast paths, YouTube visionos-to-JS-client fallback, bundled QuickJS env detection, progress smoothing |
+| `tests/test_api.py` | API contracts, analyze/download flow, pause/resume/cancel, retries/wake, restart persistence, cache/single-flight, gzip, auth, Instagram/PornHub fast paths, YouTube visionos-to-JS-client fallback, bundled QuickJS/hardware-encoder env detection, progress smoothing |
 | `tests/test_formats.py` | Format catalog, option IDs, quality/size logic, HTML5 direct-video/trailer handling |
 | `tests/test_formatting_security.py` | Text/format helpers, URL validation/SSRF rules, DNS cache, filename sanitization |
-| `tests/test_fast_http.py` | Parallel Range fetch correctness, sidecar resume, Range-ignored fallback, pause persistence, downloader selection hook |
+| `tests/test_fast_http.py` | Parallel Range fetch correctness, one-byte size probing for missing `filesize`, sidecar resume, Range-ignored fallback, pause persistence, large-file chunking, downloader selection hook |
 | `tests/test_instagram.py` | Instagram URL parsing, embed parser, cache, error handling |
 | `tests/test_pornhub.py` | PornHub URL/parser, media resolution, cache, error handling |
-| `tests/test_tvcompat.py` | Universal MP4 stream checks, remux/transcode decisions, per-stream audio copy, preset/CRF tuning, conversion progress parsing, cancellation |
+| `tests/test_tvcompat.py` | Universal MP4 stream checks, remux/transcode decisions, per-stream audio copy, preset/CRF tuning, hardware encoder bitrate ladder + fallback/caching, FFmpeg CPU priority, conversion progress parsing, cancellation |
 
 Test/dev dependencies are in `backend/requirements-dev.txt`.
 
@@ -821,8 +826,8 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 - `apksigner verify`: signed with certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` (v2 + v3 schemes enabled).
 - Built two signed APKs: `VidGrab-1.4.18-arm64-v8a.apk` and `VidGrab-1.4.18-armeabi-v7a.apk`.
 - Package metadata for both: `versionCode 25`, `versionName 1.4.18`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
-- APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.18`, the bundled QuickJS YouTube fix and `visionos`→JS-client fallback, the PornHub HLS playlist fix, HTML5 direct-video/trailer support, live conversion-progress fields and the faster converter present in the bundled backend.
-- Bundled frontend contains the live-speed UI, conversion-progress display and version `1.4.18`.
+- APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.18`, the bundled QuickJS YouTube fix and `visionos`→JS-client fallback, the PornHub HLS playlist fix, HTML5 direct-video/trailer support, live conversion-progress fields, 16-connection/range-probe parallel downloads, hardware `h264_mediacodec` conversion with libx264 fallback and FFmpeg `nice` priority present in the bundled backend.
+- Bundled frontend contains the live-speed UI, conversion-progress display, throttled polling/localStorage and active-card DOM diffing for smoother conversion, plus version `1.4.18`.
 
 ### 11.4 Not verified in the build environment
 
@@ -921,7 +926,11 @@ The software is provided "as is", without warranty of any kind, express or impli
 - Fixed generic HTML5/direct-video pages (e.g., faphouse2.com and mirrors) showing “No downloadable formats”: `HTML5MediaEmbed` video streams with unknown codec/dimension metadata are now accepted, resolution is inferred from CDN file names, and public trailers/previews are labelled `Trailer`. Premium/paywalled full videos are never bypassed.
 - Added regression tests for HLS playlist resolution, `.com` host fallback, conversion progress parsing, live snapshot/UI updates, HTML5 direct-video format handling, YouTube client fallback on bot checks (analyze + download), QuickJS env auto-configuration and bundled-runtime detection.
 - Retained everything from v1.4.17 and earlier.
-- Tests: **228 passed**.
+- **Faster downloads (all sites):** raised default parallel connections from 8 to **16** (configurable up to 32) for both yt-dlp fragments and the backend Range downloader, expanded chunking to 128 chunks, and added a one-byte Range size probe so direct HTTP(S) links without a reported `filesize` also download in parallel. The device save engine now uses up to **16 segments** for large files (8 for 64 MiB–, 12 for 64–256 MiB, 16 for ≥256 MiB).
+- **Faster 4K conversion:** up-to-4K transcodes try Android's hardware **`h264_mediacodec`** encoder with resolution-based bitrates (16 Mbps for 4K, 10 Mbps 1440p, 6 Mbps 1080p) and a 2× buffer; any hardware failure logs, cleans up and automatically retries with software `libx264` (CRF/preset unchanged), remembering the failed encoder for the rest of the process. 8K stays on `libx264` because phone encoders rarely support 8K.
+- **No UI lag during conversion:** FFmpeg child processes run at `nice` 10 (set from the parent after spawn), active-card DOM writes are skipped when the rendered signature is unchanged, localStorage polling writes are throttled (~1.2 s), conversion polls run at 1.1 s and save polls at 600 ms, and the progress shimmer animates `transform` instead of repainting `background-position`.
+- Added regression tests for hardware-command generation, hardware fallback/caching, 8K/audio-only bypass, FFmpeg nice priority, missing-`filesize` Range probing, large-file chunking and embedded hardware-encoder configuration.
+- Tests: **237 passed**.
 
 ### v1.4.17 — `versionCode 24`
 - Fixed active format-tab text being invisible in the light theme: the light-theme white background override now applies only to inactive tabs/quick picks, while active ones keep the accent gradient and white text.
