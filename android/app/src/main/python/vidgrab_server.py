@@ -273,6 +273,20 @@ def _save_ffmpeg_version(version: str | None) -> None:
         logger.debug("Could not cache FFmpeg version", exc_info=True)
 
 
+def _configure_hardware_encoder() -> bool:
+    """Prefer Android's MediaCodec H.264 encoder for 4K conversions.
+
+    ``tvcompat`` falls back to software libx264 automatically when the device
+    has no usable encoder, so enabling this by default is safe. An explicit
+    ``VIDGRAB_HARDWARE_ENCODER`` (including an empty value) is respected.
+    """
+    if "VIDGRAB_HARDWARE_ENCODER" in os.environ:
+        return bool(os.environ.get("VIDGRAB_HARDWARE_ENCODER", "").strip())
+    os.environ["VIDGRAB_HARDWARE_ENCODER"] = "h264_mediacodec"
+    logger.info("Hardware H.264 encoder enabled (h264_mediacodec, software fallback available)")
+    return True
+
+
 def _configure_quickjs_runtime(native: Path) -> bool:
     """Enable the bundled QuickJS-ng binary for yt-dlp's JS challenge solver.
 
@@ -422,6 +436,7 @@ def _configure_runtime(
             ffmpeg_bin.is_file(),
         )
 
+    _configure_hardware_encoder()
     _configure_quickjs_runtime(native)
 
     if not os.environ.get("YTDLP_COOKIES_FILE"):

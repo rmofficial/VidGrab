@@ -67,7 +67,9 @@ class Settings:
     analysis_cache_max_entries: int = 512
     max_concurrent_downloads: int = 3
     max_concurrent_analyses: int = 4
-    fragment_downloads: int = 8
+    # Parallel connections for segmented sources (HLS/DASH fragments) and the
+    # backend Range downloader. 16 is a good mobile default; up to 32 allowed.
+    fragment_downloads: int = 16
     # Backend-side direct HTTP(S) streams use the parallel Range downloader
     # (disable with VIDGRAB_PARALLEL_HTTP=0 to force yt-dlp's single stream).
     parallel_http_downloads: bool = True
@@ -85,6 +87,12 @@ class Settings:
     cookies_file: Path | None = None
     proxy: str | None = None
     ffmpeg_location: str | None = None
+    # Android hardware H.264 encoder (h264_mediacodec) for fast 4K/8K
+    # conversion; automatically falls back to libx264 when unavailable.
+    hardware_encoder: str = ""
+    # Lower CPU priority for FFmpeg so the app UI stays responsive while a
+    # long conversion runs (values are Linux nice levels, 0 = disabled).
+    ffmpeg_priority_nice: int = 10
     js_runtimes: dict[str, Any] = field(default_factory=dict)
     debug: bool = False
 
@@ -197,7 +205,7 @@ class Settings:
             analysis_cache_max_entries=_env_int_clamped("VIDGRAB_ANALYSIS_CACHE_MAX_ENTRIES", 512, 8, 2048),
             max_concurrent_downloads=_env_int_clamped("VIDGRAB_MAX_CONCURRENT_DOWNLOADS", 3, 1, 16),
             max_concurrent_analyses=_env_int_clamped("VIDGRAB_MAX_CONCURRENT_ANALYSES", 4, 1, 16),
-            fragment_downloads=_env_int_clamped("VIDGRAB_FRAGMENT_DOWNLOADS", 8, 1, 16),
+            fragment_downloads=_env_int_clamped("VIDGRAB_FRAGMENT_DOWNLOADS", 16, 1, 32),
             parallel_http_downloads=(
                 _env_str("VIDGRAB_PARALLEL_HTTP", "1").lower()
                 not in {"0", "false", "no", "off"}
@@ -213,6 +221,8 @@ class Settings:
             cookies_file=cookies_file,
             proxy=proxy,
             ffmpeg_location=ffmpeg_location,
+            hardware_encoder=_env_str("VIDGRAB_HARDWARE_ENCODER"),
+            ffmpeg_priority_nice=_env_int_clamped("VIDGRAB_FFMPEG_NICE", 10, 0, 19),
             js_runtimes=js_runtimes,
             debug=_env_str("VIDGRAB_DEBUG").lower() in {"1", "true", "yes", "on"},
         )

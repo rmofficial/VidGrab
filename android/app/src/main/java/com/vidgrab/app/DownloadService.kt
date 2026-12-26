@@ -1217,8 +1217,9 @@ class DownloadService : Service() {
             if (total <= 0L) return 1
             val preferred = when {
                 total < 8L * 1024L * 1024L -> 4
-                total < 64L * 1024L * 1024L -> 6
-                else -> 8
+                total < 64L * 1024L * 1024L -> 8
+                total < 256L * 1024L * 1024L -> 12
+                else -> 16
             }
             val bySize = (total / SEGMENT_MIN_CHUNK_BYTES).toInt().coerceAtLeast(1)
             return minOf(preferred, bySize)
@@ -2356,8 +2357,9 @@ class DownloadService : Service() {
         private const val PUBLISH_MAX_ATTEMPTS = 5
         private const val PUBLISH_RETRY_BASE_MS = 700L
         // Multi-connection (FDM-style) engine tuning. Files at least
-        // SEGMENT_MIN_BYTES are split into 4–8 ranged parts, each at least
-        // SEGMENT_MIN_CHUNK_BYTES long, with a 128 KB copy buffer per stream.
+        // SEGMENT_MIN_BYTES are split into 4–16 ranged parts depending on size,
+        // each at least SEGMENT_MIN_CHUNK_BYTES long, with a 128 KB copy buffer
+        // per stream.
         private const val SEGMENT_MIN_BYTES = 2L * 1024L * 1024L
         private const val SEGMENT_MIN_CHUNK_BYTES = 512L * 1024L
         private const val SEGMENT_BUFFER_BYTES = 128 * 1024

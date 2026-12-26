@@ -8,8 +8,9 @@ device-side save already used parallel Range requests.
 
 This module provides a drop-in ``HttpFD`` subclass that:
 
-* splits files into small byte ranges (4 MiB target, at most 64 chunks) and
-  downloads them with up to ``vidgrab_parallel_connections`` workers,
+* splits files into small byte ranges (4 MiB target, at most 128 chunks) and
+  downloads them with up to ``vidgrab_parallel_connections`` workers (capped
+  at 32),
 * writes each range straight to its offset in the ``.part`` file with
   ``os.pwrite`` (no concatenation pass and no large RAM buffers),
 * persists per-chunk progress in a ``.part.segments`` sidecar so pause,
@@ -17,6 +18,8 @@ This module provides a drop-in ``HttpFD`` subclass that:
   off,
 * reports standard yt-dlp progress hooks (speed/ETA/bytes) from a single
   reporting thread so the existing UI stays unchanged,
+* probes the total size with a one-byte ranged request when the extractor
+  did not report ``filesize`` (common for some sites), and
 * falls back to yt-dlp's original ``HttpFD`` whenever the range layout is
   unknown or the server ignores/does not honour HTTP Range.
 
@@ -44,8 +47,8 @@ PARALLEL_CONNECTIONS_PARAM = "vidgrab_parallel_connections"
 PARALLEL_MIN_BYTES = 2 * 1024 * 1024
 _TARGET_CHUNK_BYTES = 4 * 1024 * 1024
 _MIN_CHUNK_BYTES = 512 * 1024
-_MAX_CHUNKS = 64
-_MAX_CONNECTIONS = 8
+_MAX_CHUNKS = 128
+_MAX_CONNECTIONS = 32
 _READ_BLOCK_BYTES = 256 * 1024
 _PROGRESS_INTERVAL_SECONDS = 0.2
 _PERSIST_INTERVAL_SECONDS = 0.4
@@ -154,11 +157,42 @@ class HttpFD(_OriginalHttpFD):
             if str(key).lower() == "range":
                 return 0, False
         total = int_or_none(info_dict.get("filesize"))
-        if total is None or total < PARALLEL_MIN_BYTES:
+        if total is not None and total < PARALLEL_MIN_BYTES:
             return 0, False
         if self.params.get("external_downloader"):
             return 0, False
-        return total, True
+        # A missing filesize is probed later with a one-byte Range request.
+        return (total or 0), True
+
+    def _probe_total_size(
+        self,
+        url: str,
+        base_headers: HTTPHeaderDict,
+        request_extensions: dict[str, Any],
+    ) -> int | None:
+        """Ask for one byte and read the total size from ``Content-Range``."""
+        headers = HTTPHeaderDict(base_headers)
+        headers["Range"] = "bytes=0-0"
+        request = Request(url, headers=headers, extensions=request_extensions)
+        resp = None
+        try:
+            resp = self.ydl.urlopen(request)
+            status = getattr(resp, "status", None)
+            if status is not None and int(status) != 206:
+                return None
+            content_range = (resp.headers or {}).get("Content-Range")
+            start, end, total = parse_http_range(content_range)
+            if start != 0 or end != 0 or not total or int(total) <= 0:
+                return None
+            return int(total)
+        except Exception:  # noqa: BLE001 - any probe failure means fall back
+            return None
+        finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _persist_sidecar(self, sidecar: Path, total: int, chunks: list[dict[str, int]]) -> None:
         with self._vg_lock:
@@ -172,6 +206,20 @@ class HttpFD(_OriginalHttpFD):
             return super().real_download(filename, info_dict)
 
         url = str(info_dict["url"])
+        base_headers = HTTPHeaderDict(
+            {"Accept-Encoding": "identity"}, info_dict.get("http_headers")
+        )
+        request_extensions: dict[str, Any] = {}
+        impersonate_target = self._get_impersonate_target(info_dict)
+        if impersonate_target is not None:
+            request_extensions["impersonate"] = impersonate_target
+
+        if total <= 0:
+            probed = self._probe_total_size(url, base_headers, request_extensions)
+            if probed is None or probed < PARALLEL_MIN_BYTES:
+                return super().real_download(filename, info_dict)
+            total = int(probed)
+
         tmp_path = Path(self.temp_name(str(filename)))
         sidecar = Path(str(tmp_path) + _SIDECAR_SUFFIX)
         if tmp_path.parent and not tmp_path.parent.is_dir():
@@ -207,14 +255,6 @@ class HttpFD(_OriginalHttpFD):
         }
         active_responses: set[Any] = set()
         next_index = 0
-
-        base_headers = HTTPHeaderDict(
-            {"Accept-Encoding": "identity"}, info_dict.get("http_headers")
-        )
-        request_extensions: dict[str, Any] = {}
-        impersonate_target = self._get_impersonate_target(info_dict)
-        if impersonate_target is not None:
-            request_extensions["impersonate"] = impersonate_target
 
         max_workers = int_or_none(self.params.get(PARALLEL_CONNECTIONS_PARAM)) or _MAX_CONNECTIONS
         max_workers = max(1, min(_MAX_CONNECTIONS, max_workers))

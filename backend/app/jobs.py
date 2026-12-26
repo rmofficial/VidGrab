@@ -780,8 +780,8 @@ class JobManager:
                 "file_access_retries": 5,
                 "extractor_retries": 2,
                 "socket_timeout": self.settings.download_socket_timeout,
-                # Parallel fragments speed up HLS/DASH downloads; 8 workers is
-                # safe for phone CPUs and still recovers individual fragments.
+                # Parallel fragments speed up HLS/DASH downloads; the same
+                # worker budget also drives the multi-connection Range engine.
                 "concurrent_fragment_downloads": self.settings.fragment_downloads,
                 # Larger ranged HTTP chunks cut connection/request overhead for
                 # multi-GB files when the single-stream fallback is used.
@@ -790,7 +790,7 @@ class JobManager:
                 # splits each stream into small chunks and fetches them in
                 # parallel with resumable per-chunk progress.
                 "vidgrab_parallel_http": bool(self.settings.parallel_http_downloads),
-                "vidgrab_parallel_connections": min(8, self.settings.fragment_downloads),
+                "vidgrab_parallel_connections": min(32, self.settings.fragment_downloads),
                 "nopart": False,
                 "trim_file_name": 120,
                 "windowsfilenames": False,

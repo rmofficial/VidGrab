@@ -1859,8 +1859,33 @@
   }
 
   // ------------------------------------------------------------ active storage
+  let activeProgressSaveTimer = null;
+  let activeProgressSavedAt = 0;
+
   function saveActive() {
+    if (activeProgressSaveTimer) {
+      clearTimeout(activeProgressSaveTimer);
+      activeProgressSaveTimer = null;
+    }
+    activeProgressSavedAt = Date.now();
     store.set(STORAGE.active, state.active);
+  }
+
+  // Polling ticks update progress many times per second; persist those at most
+  // about once a second so localStorage serialization can't stutter the UI.
+  function saveActiveProgress() {
+    const now = Date.now();
+    const elapsed = now - activeProgressSavedAt;
+    if (elapsed >= 1200) {
+      saveActive();
+      return;
+    }
+    if (activeProgressSaveTimer) return;
+    activeProgressSaveTimer = setTimeout(() => {
+      activeProgressSaveTimer = null;
+      activeProgressSavedAt = Date.now();
+      store.set(STORAGE.active, state.active);
+    }, 1200 - elapsed);
   }
 
   function loadActive() {
@@ -2216,6 +2241,8 @@
         let delay = 800;
         if (job.phase === 'backend') {
           await pollBackend(job);
+          const polled = getActive(jobId);
+          if (polled && polled.phase === 'backend' && polled.status === 'processing') delay = 1100;
         } else if (job.phase === 'ready') {
           const retryAt = numberOr(job.saveRetryAt, 0);
           if (retryAt > Date.now()) {
@@ -2227,7 +2254,7 @@
           }
         } else if (job.phase === 'saving' || job.phase === 'saving_pending') {
           await pollSaving(job);
-          delay = 500;
+          delay = 600;
         } else {
           break;
         }
@@ -2355,7 +2382,7 @@
         current.paused = false;
         if (current.pausePending === 'resume') current.pausePending = '';
       }
-      saveActive();
+      saveActiveProgress();
       refreshActiveUI();
     } catch (err) {
       const current = getActive(job.jobId);
@@ -2573,7 +2600,7 @@
     const liveSpeed = numberOr(info.speedBps, 0);
     still.speedBps = transferring && liveSpeed > 0 ? liveSpeed : null;
     still.etaSeconds = transferring && info.etaSeconds != null ? numberOr(info.etaSeconds, null) : null;
-    saveActive();
+    saveActiveProgress();
     refreshActiveUI();
   }
 
@@ -3100,6 +3127,16 @@
     }
   }
 
+  function activeCardSignature(job) {
+    return [
+      job.phase, job.status, job.stage, job.progress, job.conversionPercent, job.conversionSpeed,
+      job.speedBps, job.etaSeconds, job.downloadedBytes, job.totalBytes, job.fileSize,
+      job.paused ? 1 : 0, job.pausePending || '', job.cancelRequested ? 1 : 0, job.transient || '',
+      job.retrying ? 1 : 0, job.saveStatus || '', job.fileName || '', job.title || '',
+      job.optionSummary || '', job.formatLabel || '', job.kind || '',
+    ].join('\u0001');
+  }
+
   function syncActiveList() {
     const list = els.activeList;
     state.active.forEach((job, index) => {
@@ -3110,10 +3147,17 @@
           break;
         }
       }
-      if (!card) card = buildActiveCard(job);
+      if (!card) {
+        card = buildActiveCard(job);
+        card._vgSignature = '';
+      }
       const atIndex = list.children[index] || null;
       if (atIndex !== card) list.insertBefore(card, atIndex);
-      updateActiveCard(card, job);
+      const signature = activeCardSignature(job);
+      if (card._vgSignature !== signature) {
+        card._vgSignature = signature;
+        updateActiveCard(card, job);
+      }
     });
     Array.prototype.slice.call(list.children).forEach((card) => {
       if (!state.active.some((job) => job.jobId === card.dataset.jobId)) card.remove();

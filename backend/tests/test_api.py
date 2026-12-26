@@ -261,7 +261,7 @@ def test_health_is_public_and_reports_features(tmp_path, monkeypatch):
         assert data["yt_dlp_version"]
         assert data["max_concurrent_downloads"] == 2
         assert data["max_concurrent_analyses"] == 4
-        assert data["fragment_downloads"] == 8
+        assert data["fragment_downloads"] == 16
         assert data["analysis_cache_max_entries"] == 512
         assert data["pid"] > 0
         assert data["uptime_seconds"] >= 0
@@ -1024,8 +1024,10 @@ def test_settings_defaults_favor_fast_metadata_and_large_downloads(tmp_path):
     assert settings.analysis_cache_max_entries == 512
     assert settings.analyze_socket_timeout == 12
     assert settings.analyze_retries == 1
-    assert settings.fragment_downloads == 8
+    assert settings.fragment_downloads == 16
     assert settings.parallel_http_downloads is True
+    assert settings.hardware_encoder == ""
+    assert settings.ffmpeg_priority_nice == 10
     assert settings.download_retries == 3
     assert settings.download_fragment_retries == 3
     assert settings.job_ttl_seconds == 6 * 3600
@@ -1046,10 +1048,10 @@ def test_download_options_use_parallel_fragments_large_chunks_and_original_strea
         assert job["status"] == "ready"
         opts = FakeDownloadYDL.last_opts
         assert opts is not None
-        assert opts["concurrent_fragment_downloads"] == 8
+        assert opts["concurrent_fragment_downloads"] == 16
         assert opts["http_chunk_size"] == 32 * 1024 * 1024
         assert opts["vidgrab_parallel_http"] is True
-        assert opts["vidgrab_parallel_connections"] == 8
+        assert opts["vidgrab_parallel_connections"] == 16
         assert opts["retries"] == 3
         assert opts["fragment_retries"] == 3
         assert opts["continuedl"] is True
@@ -1123,6 +1125,8 @@ def test_settings_from_env_reads_and_clamps_tuning(monkeypatch, tmp_path):
     monkeypatch.setenv("VIDGRAB_MAX_CONCURRENT_ANALYSES", "0")
     monkeypatch.setenv("VIDGRAB_FRAGMENT_DOWNLOADS", "6")
     monkeypatch.setenv("VIDGRAB_PARALLEL_HTTP", "0")
+    monkeypatch.setenv("VIDGRAB_HARDWARE_ENCODER", "h264_mediacodec")
+    monkeypatch.setenv("VIDGRAB_FFMPEG_NICE", "15")
     monkeypatch.setenv("VIDGRAB_ANALYSIS_CACHE_MAX_ENTRIES", "5000")
     monkeypatch.setenv("VIDGRAB_DOWNLOAD_RETRIES", "7")
     monkeypatch.setenv("VIDGRAB_DOWNLOAD_FRAGMENT_RETRIES", "9")
@@ -1133,6 +1137,8 @@ def test_settings_from_env_reads_and_clamps_tuning(monkeypatch, tmp_path):
     assert settings.max_concurrent_downloads == 16
     assert settings.max_concurrent_analyses == 1
     assert settings.fragment_downloads == 6
+    assert settings.hardware_encoder == "h264_mediacodec"
+    assert settings.ffmpeg_priority_nice == 15
     assert settings.parallel_http_downloads is False
     assert settings.analysis_cache_max_entries == 2048
     assert settings.download_retries == 7
@@ -1225,6 +1231,31 @@ def test_embedded_launcher_enables_bundled_quickjs(monkeypatch, tmp_path):
     assert os.environ["VIDGRAB_JS_RUNTIME_OPTIONS"] == explicit
     os.environ.pop("VIDGRAB_QUICKJS_PATH", None)
     os.environ.pop("LD_LIBRARY_PATH", None)
+
+
+def test_embedded_launcher_enables_hardware_encoder_with_fallback(monkeypatch):
+    server_path = (
+        Path(__file__).resolve().parents[2]
+        / "android"
+        / "app"
+        / "src"
+        / "main"
+        / "python"
+        / "vidgrab_server.py"
+    )
+    spec = importlib.util.spec_from_file_location("vidgrab_server_hw_test", server_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    monkeypatch.delenv("VIDGRAB_HARDWARE_ENCODER", raising=False)
+    assert module._configure_hardware_encoder() is True
+    assert os.environ["VIDGRAB_HARDWARE_ENCODER"] == "h264_mediacodec"
+
+    # User override (including an explicit empty value to force software) wins.
+    monkeypatch.setenv("VIDGRAB_HARDWARE_ENCODER", "")
+    assert module._configure_hardware_encoder() is False
+    assert os.environ["VIDGRAB_HARDWARE_ENCODER"] == ""
 
 
 def test_youtube_fast_visionos_options_does_not_mutate_base():

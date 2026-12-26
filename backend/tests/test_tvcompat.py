@@ -4,6 +4,7 @@ import json
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,17 @@ def _fake_ffmpeg(tmp_path: Path, *, log: Path | None = None, fail: bool = False,
     else:
         lines += ["pathlib.Path(sys.argv[-1]).write_bytes(b'CONVERTED')"]
     return _write_tool(tmp_path / "fake-ffmpeg", "\n".join(lines))
+
+
+@pytest.fixture(autouse=True)
+def _reset_hardware_encoder_cache():
+    tvcompat.reset_hardware_encoder_cache()
+    yield
+    tvcompat.reset_hardware_encoder_cache()
+
+
+def _hardware_settings(encoder="h264_mediacodec", nice=0):
+    return types.SimpleNamespace(hardware_encoder=encoder, ffmpeg_priority_nice=nice)
 
 
 def test_parse_probe_json_reads_streams_and_skips_cover_art():
@@ -213,6 +225,170 @@ def test_build_ffmpeg_command_keeps_scale_filter_for_odd_or_unknown_dimensions(t
     assert "scale=trunc(iw/2)*2:trunc(ih/2)*2" in cmd
     assert "-preset" in cmd and cmd[cmd.index("-preset") + 1] == "superfast"
     assert "-crf" in cmd and cmd[cmd.index("-crf") + 1] == "21"
+
+
+def test_hardware_encode_bitrate_ladder():
+    assert tvcompat.hardware_encode_bitrate(MediaStreams(width=7680, height=4320)) == "30000k"
+    assert tvcompat.hardware_encode_bitrate(MediaStreams(width=3840, height=2160)) == "16000k"
+    assert tvcompat.hardware_encode_bitrate(MediaStreams(width=2560, height=1440)) == "10000k"
+    assert tvcompat.hardware_encode_bitrate(MediaStreams(width=1920, height=1080)) == "6000k"
+    assert tvcompat.hardware_encode_bitrate(MediaStreams(width=1280, height=720)) == "3500k"
+    assert tvcompat.hardware_encode_bitrate(MediaStreams(width=640, height=360)) == "2200k"
+    # Portrait 4K uses the same ladder as landscape 4K.
+    assert tvcompat.hardware_encode_bitrate(MediaStreams(width=2160, height=3840)) == "16000k"
+
+
+def test_build_ffmpeg_command_hardware_encoder_uses_bitrate_not_crf(tmp_path):
+    source = tmp_path / "in.webm"
+    output = tmp_path / "out.mp4"
+    streams = MediaStreams(
+        video_codec="vp9",
+        pix_fmt="yuv420p",
+        audio_codec="aac",
+        audio_profile="LC",
+        audio_channels=2,
+        width=3840,
+        height=2160,
+    )
+    cmd = build_ffmpeg_command("ffmpeg", source, output, streams, video_encoder="h264_mediacodec")
+    assert cmd[cmd.index("-c:v") + 1] == "h264_mediacodec"
+    assert cmd[cmd.index("-b:v") + 1] == "16000k"
+    assert cmd[cmd.index("-maxrate") + 1] == "16000k"
+    assert cmd[cmd.index("-bufsize") + 1] == "32M"
+    assert cmd[cmd.index("-pix_fmt") + 1] == "yuv420p"
+    assert cmd[cmd.index("-profile:v") + 1] == "main"
+    assert cmd[cmd.index("-tag:v") + 1] == "avc1"
+    assert "-preset" not in cmd and "-crf" not in cmd
+    assert cmd[cmd.index("-c:a") + 1] == "copy"
+    assert cmd[-3:] == ["-f", "mp4", str(output)]
+
+
+def test_ensure_universal_mp4_prefers_hardware_encoder_and_lowers_priority(tmp_path, monkeypatch):
+    ffprobe = _fake_ffprobe(tmp_path, _probe_payload(video="vp9", audio="aac"))
+    log = tmp_path / "args.json"
+    ffmpeg = _fake_ffmpeg(tmp_path, log=log)
+    source = tmp_path / "media.webm"
+    source.write_bytes(b"webm-data")
+    target = tmp_path / "Final.mp4"
+    nice_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        tvcompat,
+        "_apply_process_nice",
+        lambda pid, nice: nice_calls.append((pid, nice)),
+    )
+    mode = ensure_universal_mp4(
+        _hardware_settings(nice=10),
+        source,
+        target,
+        ffmpeg_override=ffmpeg,
+        ffprobe_override=ffprobe,
+    )
+    assert mode == "transcode"
+    assert target.read_bytes() == b"CONVERTED"
+    args = json.loads(log.read_text(encoding="utf-8"))
+    assert args[args.index("-c:v") + 1] == "h264_mediacodec"
+    assert args[args.index("-b:v") + 1] == "6000k"
+    assert args[args.index("-c:a") + 1] == "copy"
+    assert nice_calls and nice_calls[0][0] > 0 and nice_calls[0][1] == 10
+
+
+def test_ensure_universal_mp4_hardware_failure_falls_back_to_libx264_and_remembers(tmp_path):
+    ffprobe = _fake_ffprobe(tmp_path, _probe_payload(video="vp9", audio="opus"))
+    fallback_log = tmp_path / "calls.json"
+    ffmpeg = _write_tool(
+        tmp_path / "fallback-ffmpeg",
+        "import json, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        f"log = pathlib.Path({str(fallback_log)!r})\n"
+        "calls = json.loads(log.read_text()) if log.is_file() else []\n"
+        "calls.append(args)\n"
+        "log.write_text(json.dumps(calls))\n"
+        "codec = args[args.index('-c:v') + 1] if '-c:v' in args else ''\n"
+        "if codec == 'h264_mediacodec':\n"
+        "    sys.stderr.write('hardware encoder unavailable\\n')\n"
+        "    raise SystemExit(3)\n"
+        "pathlib.Path(args[-1]).write_bytes(b'CONVERTED')\n",
+    )
+    settings = _hardware_settings()
+    source = tmp_path / "media.webm"
+    source.write_bytes(b"webm-data")
+    target = tmp_path / "Final.mp4"
+    mode = ensure_universal_mp4(
+        settings,
+        source,
+        target,
+        ffmpeg_override=ffmpeg,
+        ffprobe_override=ffprobe,
+    )
+    assert mode == "transcode"
+    assert target.read_bytes() == b"CONVERTED"
+    calls = json.loads(fallback_log.read_text(encoding="utf-8"))
+    assert len(calls) == 2
+    assert calls[0][calls[0].index("-c:v") + 1] == "h264_mediacodec"
+    assert calls[1][calls[1].index("-c:v") + 1] == "libx264"
+    assert calls[1][calls[1].index("-preset") + 1] == "superfast"
+    assert calls[1][calls[1].index("-crf") + 1] == "21"
+    assert tvcompat.hardware_encoder_available("h264_mediacodec") is False
+    assert not list(tmp_path.glob("*.tv-tmp*"))
+
+    # The second conversion goes straight to software without retrying the
+    # failed hardware encoder.
+    source2 = tmp_path / "media2.webm"
+    source2.write_bytes(b"webm-data-2")
+    target2 = tmp_path / "Final2.mp4"
+    ensure_universal_mp4(
+        settings,
+        source2,
+        target2,
+        ffmpeg_override=ffmpeg,
+        ffprobe_override=ffprobe,
+    )
+    calls = json.loads(fallback_log.read_text(encoding="utf-8"))
+    assert len(calls) == 3
+    assert calls[2][calls[2].index("-c:v") + 1] == "libx264"
+
+
+def test_ensure_universal_mp4_uses_software_for_8k_and_audio_only_transcode(tmp_path):
+    payload = _probe_payload(video="vp9", audio="opus")
+    payload["streams"][0].update(width=7680, height=4320)
+    ffprobe = _fake_ffprobe(tmp_path, payload)
+    log = tmp_path / "args.json"
+    ffmpeg = _fake_ffmpeg(tmp_path, log=log)
+    source = tmp_path / "8k.webm"
+    source.write_bytes(b"8k-data")
+    target = tmp_path / "Final8k.mp4"
+    ensure_universal_mp4(
+        _hardware_settings(),
+        source,
+        target,
+        ffmpeg_override=ffmpeg,
+        ffprobe_override=ffprobe,
+    )
+    args = json.loads(log.read_text(encoding="utf-8"))
+    assert args[args.index("-c:v") + 1] == "libx264"
+    assert "-crf" in args
+    # 8K is skipped by MediaCodec without poisoning the cache for 4K jobs.
+    assert tvcompat.hardware_encoder_available("h264_mediacodec") is True
+
+    # Video already H.264; only incompatible audio needs transcoding, so the
+    # hardware video encoder must not be invoked.
+    payload2 = _probe_payload(video="h264", pix_fmt="yuv420p", audio="opus")
+    ffprobe2 = _fake_ffprobe(tmp_path, payload2)
+    log2 = tmp_path / "args2.json"
+    ffmpeg2 = _fake_ffmpeg(tmp_path, log=log2)
+    source2 = tmp_path / "audio-fix.mp4"
+    source2.write_bytes(b"h264-data")
+    target2 = tmp_path / "FinalAudioFix.mp4"
+    ensure_universal_mp4(
+        _hardware_settings(),
+        source2,
+        target2,
+        ffmpeg_override=ffmpeg2,
+        ffprobe_override=ffprobe2,
+    )
+    args2 = json.loads(log2.read_text(encoding="utf-8"))
+    assert args2[args2.index("-c:v") + 1] == "copy"
+    assert args2[args2.index("-c:a") + 1] == "aac"
 
 
 def test_build_ffmpeg_command_remux_copies_streams(tmp_path):

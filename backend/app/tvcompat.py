@@ -40,9 +40,17 @@ HIGH_RES_MIN_HEIGHT = 1440
 VIDEO_PROFILE = "main"
 AUDIO_BITRATE = "192k"
 UNIVERSAL_EXT = "mp4"
+# Hardware encoder used on Android when enabled (VIDGRAB_HARDWARE_ENCODER).
+# MediaCodec H.264 encoding offloads the heavy 4K/8K transcode from the CPU,
+# which keeps the app UI responsive and is much faster than software x264.
+DEFAULT_HARDWARE_ENCODER = "h264_mediacodec"
 _PROBE_TIMEOUT_SECONDS = 30.0
-_FFMPEG_POLL_SECONDS = 0.12
+_FFMPEG_POLL_SECONDS = 0.2
 _PROGRESS_END_PERCENT = 99.9
+# MediaCodec encoders can only be opened once per process failure is certain;
+# once an encoder fails on a device we remember it and go straight to libx264.
+_hardware_failures: set[str] = set()
+_hardware_failures_lock = threading.Lock()
 
 
 class TvCompatError(RuntimeError):
@@ -258,6 +266,70 @@ def video_encode_tuning(streams: MediaStreams) -> tuple[str, int]:
     return VIDEO_PRESET, VIDEO_CRF
 
 
+# Target bitrates for hardware H.264 encoding.  MediaCodec expects a bitrate
+# based rate-control configuration instead of x264's CRF/preset options.
+_HARDWARE_BITRATE_LADDER: tuple[tuple[int, str], ...] = (
+    (7000, "30000k"),  # 8K (7680 wide / 4320 tall)
+    (3500, "16000k"),  # 4K
+    (2500, "10000k"),  # 1440p
+    (1800, "6000k"),   # 1080p
+    (1200, "3500k"),   # 720p
+)
+_HARDWARE_DEFAULT_BITRATE = "2200k"
+
+
+def hardware_encode_bitrate(streams: MediaStreams) -> str:
+    """Pick a sensible H.264 bitrate for the source resolution."""
+    longest = max(int(streams.width or 0), int(streams.height or 0))
+    for threshold, bitrate in _HARDWARE_BITRATE_LADDER:
+        if longest >= threshold:
+            return bitrate
+    return _HARDWARE_DEFAULT_BITRATE
+
+
+def _double_bitrate(value: str) -> str:
+    text = str(value or "").strip().lower()
+    multiplier = 1
+    if text.endswith("k"):
+        base = text[:-1]
+        multiplier = 1000
+    elif text.endswith("m"):
+        base = text[:-1]
+        multiplier = 1_000_000
+    else:
+        base = text
+    try:
+        numeric = max(1, int(float(base) * multiplier * 2))
+    except (TypeError, ValueError):
+        numeric = 4_400_000
+    if numeric % 1_000_000 == 0:
+        return f"{numeric // 1_000_000}M"
+    return f"{max(1, numeric // 1000)}k"
+
+
+def hardware_encoder_available(encoder: str) -> bool:
+    """False once this encoder has failed on the current device/process."""
+    name = (encoder or "").strip()
+    if not name:
+        return False
+    with _hardware_failures_lock:
+        return name not in _hardware_failures
+
+
+def mark_hardware_encoder_failed(encoder: str) -> None:
+    name = (encoder or "").strip()
+    if not name:
+        return
+    with _hardware_failures_lock:
+        _hardware_failures.add(name)
+
+
+def reset_hardware_encoder_cache() -> None:
+    """Clear remembered hardware-encoder failures (mainly for tests)."""
+    with _hardware_failures_lock:
+        _hardware_failures.clear()
+
+
 def _needs_even_dimensions_scale(streams: MediaStreams) -> bool:
     """True when dimensions are unknown or odd (H.264 4:2:0 needs even sizes)."""
     width = streams.width
@@ -359,6 +431,8 @@ def build_ffmpeg_command(
     force_transcode: bool = False,
     video_preset: str | None = None,
     video_crf: int | None = None,
+    video_bitrate: str | None = None,
+    video_encoder: str | None = None,
     audio_bitrate: str = AUDIO_BITRATE,
 ) -> list[str]:
     """Build the FFmpeg command that writes a universal MP4 to ``output``."""
@@ -395,20 +469,43 @@ def build_ffmpeg_command(
     if not transcode_video:
         cmd += ["-c:v", "copy", "-tag:v", "avc1"]
     else:
-        cmd += [
-            "-c:v",
-            "libx264",
-            "-preset",
-            video_preset,
-            "-crf",
-            str(video_crf),
-            "-pix_fmt",
-            "yuv420p",
-            "-profile:v",
-            VIDEO_PROFILE,
-            "-tag:v",
-            "avc1",
-        ]
+        encoder = (video_encoder or "").strip()
+        if encoder:
+            bitrate = (video_bitrate or hardware_encode_bitrate(streams)).strip()
+            # MediaCodec exposes bitrate based rate control instead of x264's
+            # CRF/preset options; CBR with a 2x buffer keeps 4K/8K output
+            # stable and plays back on TVs the same way as the x264 path.
+            cmd += [
+                "-c:v",
+                encoder,
+                "-b:v",
+                bitrate,
+                "-maxrate",
+                bitrate,
+                "-bufsize",
+                _double_bitrate(bitrate),
+                "-pix_fmt",
+                "yuv420p",
+                "-profile:v",
+                VIDEO_PROFILE,
+                "-tag:v",
+                "avc1",
+            ]
+        else:
+            cmd += [
+                "-c:v",
+                "libx264",
+                "-preset",
+                video_preset,
+                "-crf",
+                str(video_crf),
+                "-pix_fmt",
+                "yuv420p",
+                "-profile:v",
+                VIDEO_PROFILE,
+                "-tag:v",
+                "avc1",
+            ]
         if _needs_even_dimensions_scale(streams):
             # yuv420p needs even dimensions; trim at most one pixel if odd.
             cmd += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
@@ -466,6 +563,34 @@ def _safe_unlink(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def _apply_process_nice(pid: int, nice_value: int) -> None:
+    """Lower a child process's CPU priority so the app UI stays responsive."""
+    try:
+        value = int(nice_value or 0)
+    except (TypeError, ValueError):
+        return
+    if value <= 0:
+        return
+    value = max(0, min(19, value))
+    setpriority = getattr(os, "setpriority", None)
+    if setpriority is None:
+        return
+    try:
+        setpriority(getattr(os, "PRIO_PROCESS", 0), int(pid), value)
+    except (OSError, ValueError):
+        logger.debug("Could not lower FFmpeg process priority", exc_info=True)
+
+
+def hardware_encoder_supports_source(streams: MediaStreams) -> bool:
+    """MediaCodec H.264 encoders on phones top out at 4K; keep 8K on x264."""
+    width = int(streams.width or 0)
+    height = int(streams.height or 0)
+    longest = max(width, height)
+    if longest <= 0:
+        return True
+    return longest <= 4096
 
 
 def ensure_universal_mp4(
@@ -528,15 +653,11 @@ def ensure_universal_mp4(
     _safe_unlink(temp_output)
     _safe_unlink(error_log)
 
-    cmd = build_ffmpeg_command(
-        ffmpeg,
-        source,
-        temp_output,
-        streams,
-        # Per-stream compatibility decides what to re-encode: a video-only
-        # mismatch keeps compatible audio copied instead of re-encoding it.
-        force_transcode=False,
-    )
+    hardware_encoder = str(getattr(settings, "hardware_encoder", "") or "").strip()
+    try:
+        nice_level = int(getattr(settings, "ffmpeg_priority_nice", 0) or 0)
+    except (TypeError, ValueError):
+        nice_level = 0
     duration = streams.duration
 
     def report_progress(progress: ConversionProgress) -> None:
@@ -551,8 +672,9 @@ def ensure_universal_mp4(
         report_progress(ConversionProgress(percent=0.0, eta_seconds=None))
 
     started = time.monotonic()
-    reader_thread: threading.Thread | None = None
-    try:
+
+    def run_ffmpeg_pass(cmd: list[str]) -> int:
+        reader_thread: threading.Thread | None = None
         with error_log.open("wb") as err_handle:
             process = subprocess.Popen(
                 cmd,
@@ -560,6 +682,9 @@ def ensure_universal_mp4(
                 stdout=subprocess.PIPE,
                 stderr=err_handle,
             )
+            # Set priority from the parent after spawn instead of preexec_fn:
+            # preexec_fn is unsafe in this multi-threaded server process.
+            _apply_process_nice(process.pid, nice_level)
 
             def _drain_progress() -> None:
                 stream = process.stdout
@@ -615,13 +740,68 @@ def ensure_universal_mp4(
             finally:
                 if reader_thread is not None:
                     reader_thread.join(timeout=2.0)
-        if code != 0 or not temp_output.is_file() or temp_output.stat().st_size <= 0:
+        return int(code or 0)
+
+    # Hardware encoding is attempted only when the video stream itself needs
+    # re-encoding (VP9/AV1/HEVC) and the source fits MediaCodec's 4K limit.
+    # A failed hardware pass falls back transparently to software libx264.
+    attempts: list[str | None] = [None]
+    if (
+        not streams.video_ok
+        and hardware_encoder
+        and hardware_encoder_supports_source(streams)
+        and hardware_encoder_available(hardware_encoder)
+    ):
+        attempts = [hardware_encoder, None]
+
+    last_detail = ""
+    last_code: int | None = None
+    succeeded = False
+    try:
+        for attempt_index, encoder in enumerate(attempts):
+            if attempt_index > 0:
+                _safe_unlink(temp_output)
+                _safe_unlink(error_log)
+                if on_progress is not None and duration:
+                    report_progress(ConversionProgress(percent=0.0, eta_seconds=None))
+            cmd = build_ffmpeg_command(
+                ffmpeg,
+                source,
+                temp_output,
+                streams,
+                # Per-stream compatibility decides what to re-encode: a video-only
+                # mismatch keeps compatible audio copied instead of re-encoding it.
+                force_transcode=False,
+                video_encoder=encoder,
+            )
+            code = run_ffmpeg_pass(cmd)
+            if code == 0 and temp_output.is_file() and temp_output.stat().st_size > 0:
+                succeeded = True
+                break
             try:
                 detail = error_log.read_text(encoding="utf-8", errors="replace").strip()
             except OSError:
                 detail = ""
-            tail = detail.splitlines()[-1][:200] if detail else f"exit {code}"
+            if detail:
+                tail = detail.splitlines()[-1][:200]
+            elif code != 0:
+                tail = f"exit {code}"
+            else:
+                tail = "empty output"
+            last_detail = tail
+            last_code = code
+            if encoder:
+                mark_hardware_encoder_failed(encoder)
+                logger.warning(
+                    "Hardware encoder %s failed (%s); retrying with libx264",
+                    encoder,
+                    tail,
+                )
+                continue
             raise TvCompatError(f"FFmpeg couldn't prepare this video for playback: {tail}")
+        if not succeeded:
+            detail = last_detail or (f"exit {last_code}" if last_code is not None else "conversion failed")
+            raise TvCompatError(f"FFmpeg couldn't prepare this video for playback: {detail}")
         if target.exists():
             target.unlink()
         os.replace(temp_output, target)
@@ -648,15 +828,21 @@ __all__ = [
     "TvCompatCancelled",
     "TvCompatError",
     "TvCompatPaused",
+    "DEFAULT_HARDWARE_ENCODER",
     "UNIVERSAL_EXT",
     "build_ffmpeg_command",
     "conversion_mode",
     "ensure_universal_mp4",
     "ffprobe_command",
+    "hardware_encode_bitrate",
+    "hardware_encoder_available",
+    "hardware_encoder_supports_source",
     "is_universal_mp4",
+    "mark_hardware_encoder_failed",
     "mp4_has_faststart",
     "parse_ffmpeg_progress_block",
     "parse_probe_json",
     "probe_media",
+    "reset_hardware_encoder_cache",
     "video_encode_tuning",
 ]

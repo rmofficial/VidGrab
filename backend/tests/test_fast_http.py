@@ -343,6 +343,51 @@ def test_parallel_http_pause_persists_sidecar_and_resumes(tmp_path):
     assert not part.exists() and not sidecar.exists()
 
 
+def test_parallel_http_probes_missing_filesize_with_range_request(tmp_path):
+    payload = _payload(3 * 1024 * 1024 + 17)
+    state = _ServerState(payload, delay=0.05)
+    target = tmp_path / "media.f137.mp4"
+    with _HTTPTestServer(state) as server:
+        fd = _make_downloader()
+        info = {
+            "url": f"{server.base_url}/video",
+            "http_headers": {"User-Agent": "vidgrab-test"},
+        }
+        assert fd.real_download(str(target), info) is True
+
+    assert target.read_bytes() == payload
+    assert not Path(str(target) + ".part").exists()
+    # First ranged request is the one-byte size probe (0-0), followed by
+    # parallel chunk fetches.
+    assert state.ranges[0] == (0, 0)
+    assert len(state.ranges) > 4
+    assert state.max_active >= 2
+
+
+def test_parallel_http_missing_filesize_falls_back_when_range_ignored(tmp_path):
+    payload = _payload(3 * 1024 * 1024)
+    state = _ServerState(payload, ignore_range=True)
+    target = tmp_path / "media.f18.mp4"
+    with _HTTPTestServer(state) as server:
+        fd = _make_downloader()
+        info = {"url": f"{server.base_url}/progressive", "http_headers": {}}
+        assert fd.real_download(str(target), info) is True
+
+    assert target.read_bytes() == payload
+    assert not Path(str(target) + ".part").exists()
+    assert not Path(str(target) + ".part.segments").exists()
+
+
+def test_build_chunks_supports_large_files_with_more_parallel_parts():
+    total = 5 * 1024 * 1024 * 1024
+    chunks = fast_http._build_chunks(total)
+    assert len(chunks) == 128
+    assert chunks[0]["start"] == 0
+    assert chunks[-1]["end"] == total - 1
+    assert sum(chunk["end"] - chunk["start"] + 1 for chunk in chunks) == total
+    assert fast_http._MAX_CONNECTIONS == 32
+
+
 def test_fast_http_install_wraps_only_when_param_enabled():
     fast_http.install()
     module = sys.modules["yt_dlp.YoutubeDL"]
