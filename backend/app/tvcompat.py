@@ -28,14 +28,14 @@ from typing import Any, Callable
 
 logger = logging.getLogger("vidgrab.tvcompat")
 
-# Keep the encoder fast enough for phone CPUs while preserving good quality.
-# FFmpeg/libx264 itself is native C/assembly; the Python layer only monitors
-# progress. ``superfast`` is noticeably quicker than ``veryfast`` on phone
-# CPUs and the lower CRF keeps visual quality at least as good as before.
-VIDEO_PRESET = "superfast"
-VIDEO_CRF = 21
-VIDEO_PRESET_HIGH_RES = "superfast"
-VIDEO_CRF_HIGH_RES = 22
+# Keep the encoder as fast as possible on phone CPUs. ``ultrafast`` encodes
+# roughly twice as fast as ``superfast`` with x264 on mobile ARM cores while
+# still producing a standards-compliant H.264 Main profile stream that every
+# player accepts. CRF 23 keeps the larger file-size trade-off reasonable.
+VIDEO_PRESET = "ultrafast"
+VIDEO_CRF = 23
+VIDEO_PRESET_HIGH_RES = "ultrafast"
+VIDEO_CRF_HIGH_RES = 23
 HIGH_RES_MIN_HEIGHT = 1440
 VIDEO_PROFILE = "main"
 AUDIO_BITRATE = "192k"
@@ -47,9 +47,11 @@ DEFAULT_HARDWARE_ENCODER = "h264_mediacodec"
 _PROBE_TIMEOUT_SECONDS = 30.0
 _FFMPEG_POLL_SECONDS = 0.2
 _PROGRESS_END_PERCENT = 99.9
-# MediaCodec encoders can only be opened once per process failure is certain;
-# once an encoder fails on a device we remember it and go straight to libx264.
-_hardware_failures: set[str] = set()
+# Remember hardware-encoder failures per resolution. A phone encoder that
+# cannot handle 4K may still accelerate 1080p/1440p, so a 4K failure must not
+# disable the encoder for every smaller video. ``None`` means a global failure;
+# an integer is the smallest longest-side resolution that failed.
+_hardware_failures: dict[str, int | None] = {}
 _hardware_failures_lock = threading.Lock()
 
 
@@ -307,21 +309,51 @@ def _double_bitrate(value: str) -> str:
     return f"{max(1, numeric // 1000)}k"
 
 
-def hardware_encoder_available(encoder: str) -> bool:
-    """False once this encoder has failed on the current device/process."""
+def hardware_encoder_available(encoder: str, *, longest_side: int | None = None) -> bool:
+    """False when this encoder already failed for this source resolution.
+
+    Without ``longest_side`` (or after a global failure) any remembered failure
+    reports False. With a resolution, failures at the same or larger resolution
+    disable the hardware path while smaller videos can still try it.
+    """
     name = (encoder or "").strip()
     if not name:
         return False
     with _hardware_failures_lock:
-        return name not in _hardware_failures
+        if name not in _hardware_failures:
+            return True
+        failed_at = _hardware_failures[name]
+    if failed_at is None or longest_side is None:
+        return False
+    try:
+        side = int(longest_side)
+    except (TypeError, ValueError):
+        return False
+    return side < failed_at
 
 
-def mark_hardware_encoder_failed(encoder: str) -> None:
+def mark_hardware_encoder_failed(encoder: str, *, longest_side: int | None = None) -> None:
     name = (encoder or "").strip()
     if not name:
         return
+    side: int | None = None
+    if longest_side is not None:
+        try:
+            parsed = int(longest_side)
+        except (TypeError, ValueError):
+            parsed = 0
+        if parsed > 0:
+            side = parsed
     with _hardware_failures_lock:
-        _hardware_failures.add(name)
+        existing = _hardware_failures.get(name)
+        if name in _hardware_failures and existing is None:
+            return
+        if side is None:
+            _hardware_failures[name] = None
+        elif name not in _hardware_failures or existing is None:
+            _hardware_failures[name] = side
+        else:
+            _hardware_failures[name] = min(existing, side)
 
 
 def reset_hardware_encoder_cache() -> None:
@@ -478,6 +510,11 @@ def build_ffmpeg_command(
             cmd += [
                 "-c:v",
                 encoder,
+                # FFmpeg's MediaCodec encoders default to JNI, which requires
+                # a registered Java VM. FFmpeg runs as a standalone subprocess
+                # here, so use the NDK backend (no JVM needed).
+                "-ndk_codec",
+                "1",
                 "-b:v",
                 bitrate,
                 "-maxrate",
@@ -745,12 +782,13 @@ def ensure_universal_mp4(
     # Hardware encoding is attempted only when the video stream itself needs
     # re-encoding (VP9/AV1/HEVC) and the source fits MediaCodec's 4K limit.
     # A failed hardware pass falls back transparently to software libx264.
+    source_longest = max(int(streams.width or 0), int(streams.height or 0))
     attempts: list[str | None] = [None]
     if (
         not streams.video_ok
         and hardware_encoder
         and hardware_encoder_supports_source(streams)
-        and hardware_encoder_available(hardware_encoder)
+        and hardware_encoder_available(hardware_encoder, longest_side=source_longest)
     ):
         attempts = [hardware_encoder, None]
 
@@ -791,7 +829,7 @@ def ensure_universal_mp4(
             last_detail = tail
             last_code = code
             if encoder:
-                mark_hardware_encoder_failed(encoder)
+                mark_hardware_encoder_failed(encoder, longest_side=source_longest)
                 logger.warning(
                     "Hardware encoder %s failed (%s); retrying with libx264",
                     encoder,

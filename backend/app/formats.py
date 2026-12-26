@@ -143,6 +143,8 @@ class OptionSpec:
     recommended: bool = False
     best_quality: bool = False
     rank: tuple[float, ...] = field(default=(), repr=False, compare=False)
+    video_codec: str = field(default="", repr=False, compare=False)
+    audio_codec: str = field(default="", repr=False, compare=False)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -509,10 +511,37 @@ def _friendly_pair(vcodec: str, acodec: str, *, is_video: bool) -> str:
     return a or "Audio"
 
 
+def _codec_family(codec: str) -> str:
+    value = (codec or "").strip().lower()
+    if value.startswith(("avc", "h264", "x264")):
+        return "h264"
+    if value.startswith(("vp9", "vp09")):
+        return "vp9"
+    if value.startswith(("hev", "h265", "hevc")):
+        return "hevc"
+    if value.startswith(("av01", "av1")):
+        return "av1"
+    return "other"
+
+
 def _video_codec_pref(vcodec: str) -> float:
-    """Prefer H.264/AVC sources at equal quality: they need no video re-encode."""
-    codec = (vcodec or "").strip().lower()
-    return 2.0 if codec.startswith(("avc", "h264", "x264")) else 0.0
+    """Prefer source codecs that are fastest to save/convert on a phone.
+
+    H.264 needs no video re-encode at all. When a transcode is unavoidable,
+    VP9 software decoding is roughly twice as fast as AV1 dav1d on phones
+    without an AV1 hardware decoder, so VP9 is preferred over AV1 at equal
+    quality.
+    """
+    family = _codec_family(vcodec)
+    if family == "h264":
+        return 3.0
+    if family == "vp9":
+        return 2.0
+    if family == "hevc":
+        return 1.5
+    if family == "av1":
+        return 1.0
+    return 0.5
 
 
 def _audio_codec_pref(acodec: str) -> float:
@@ -625,6 +654,8 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
                 float(fmt.size_bytes or 0),
                 0.0,
             ),
+            video_codec=fmt.vcodec,
+            audio_codec=fmt.acodec,
         )
         add_video((out_ext, key_token, band), spec)
 
@@ -707,6 +738,8 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
                         float(size_bytes or 0),
                         1.0,
                     ),
+                    video_codec=fmt.vcodec,
+                    audio_codec=audio.acodec,
                 )
                 add_video((out_ext, key_token, band), spec)
 
@@ -853,31 +886,67 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
             }
         )
 
-    # Pick the highest-quality video option available across every container:
-    # highest resolution first, then fps, bitrate and size. Never downgrade a
-    # 4K/2K/60fps source to 1080p. On an exact quality tie MP4 wins for maximum
-    # device/player compatibility; otherwise the container that actually has
-    # the better stream is preselected. The stream is always the original one
-    # (muxed or merged without re-encoding).
+    # Pick the default video option for fast saving on a phone.
+    #
+    # * If a ready-to-play H.264 + AAC option (1080p or higher) exists while
+    #   the best resolution is 1440p/4K/8K, preselect the best compatible
+    #   stream: it needs no slow video transcode at all and still looks great
+    #   on phones and 1080p TVs. Higher-resolution options stay selectable.
+    # * Otherwise keep the highest resolution/fps, and on a quality tie prefer
+    #   the codec that converts fastest (H.264 > VP9 > HEVC > AV1) so a 4K/2K
+    #   transcode decodes much faster than AV1 when VP9 is available.
     video_specs = [s for s in specs.values() if s.kind == "video"]
     default_pool = video_specs or list(specs.values())
     if video_specs:
         best_video_rank = max((s.quality_px, s.fps_band) for s in video_specs)
-        tied = [
-            s for s in video_specs
-            if (s.quality_px, s.fps_band) == best_video_rank
+        fast_compatible = [
+            s
+            for s in video_specs
+            if _codec_family(s.video_codec) == "h264"
+            and (
+                not s.audio_codec
+                or s.audio_codec.strip().lower().startswith(("mp4a", "aac"))
+            )
+            and s.quality_px >= 1080
         ]
+        if best_video_rank[0] > 1080 and fast_compatible:
+            default_spec = min(
+                fast_compatible,
+                key=lambda s: (
+                    -s.quality_px,
+                    -s.fps_band,
+                    0 if s.output_ext == "mp4" else 1,
+                    int((FORMAT_META.get(s.output_ext) or {}).get("priority", 70)),
+                    -(s.bitrate_kbps or 0),
+                    -(s.size_bytes or 0),
+                    s.output_ext,
+                ),
+            )
+        else:
+            tied = [
+                s for s in video_specs
+                if (s.quality_px, s.fps_band) == best_video_rank
+            ]
+            default_spec = min(
+                tied,
+                key=lambda s: (
+                    -(_video_codec_pref(s.video_codec) * 10 + _audio_codec_pref(s.audio_codec)),
+                    0 if s.output_ext == "mp4" else 1,
+                    int((FORMAT_META.get(s.output_ext) or {}).get("priority", 70)),
+                    -(s.bitrate_kbps or 0),
+                    s.output_ext,
+                ),
+            )
     else:
-        tied = default_pool
-    default_spec = min(
-        tied,
-        key=lambda s: (
-            0 if s.output_ext == "mp4" else 1,
-            int((FORMAT_META.get(s.output_ext) or {}).get("priority", 70)),
-            -(s.bitrate_kbps or 0),
-            s.output_ext,
-        ),
-    )
+        default_spec = min(
+            default_pool,
+            key=lambda s: (
+                0 if s.output_ext == "mp4" else 1,
+                int((FORMAT_META.get(s.output_ext) or {}).get("priority", 70)),
+                -(s.bitrate_kbps or 0),
+                s.output_ext,
+            ),
+        )
     default_spec.recommended = True
     default_group = next(g for g in groups if g["id"] == default_spec.output_ext)
 

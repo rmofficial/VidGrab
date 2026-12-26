@@ -1233,6 +1233,63 @@ def test_embedded_launcher_enables_bundled_quickjs(monkeypatch, tmp_path):
     os.environ.pop("LD_LIBRARY_PATH", None)
 
 
+def test_embedded_ffmpeg_extraction_skips_shadowed_system_libs(tmp_path):
+    import zipfile
+
+    server_path = (
+        Path(__file__).resolve().parents[2]
+        / "android"
+        / "app"
+        / "src"
+        / "main"
+        / "python"
+        / "vidgrab_server.py"
+    )
+    spec = importlib.util.spec_from_file_location("vidgrab_server_lib_test", server_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        def add_file(name: str, data: bytes, mode: int = 0o100644) -> None:
+            info = zipfile.ZipInfo(name)
+            info.external_attr = mode << 16
+            archive.writestr(info, data)
+
+        def add_symlink(name: str, target: str) -> None:
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (0o120777 << 16)
+            archive.writestr(info, target)
+
+        add_file("usr/bin/ffmpeg", b"binary", 0o100755)
+        add_file("usr/lib/libmediandk.so", b"wrapper")
+        add_file("usr/lib/libandroid.so", b"wrapper")
+        add_file("usr/lib/libz.so.1", b"zlib")
+        add_symlink("usr/lib/libz.so", "libz.so.1")
+        add_file("usr/lib/libavcodec.so.61", b"avcodec")
+        add_symlink("usr/lib/libavcodec.so", "libavcodec.so.61")
+
+    target = tmp_path / "ffmpeg"
+    module._extract_ffmpeg(payload, target, "payload-id")
+    lib_dir = target / "usr" / "lib"
+    assert (target / "usr" / "bin" / "ffmpeg").is_file()
+    assert not (lib_dir / "libmediandk.so").exists()
+    assert not (lib_dir / "libandroid.so").exists()
+    assert not (lib_dir / "libz.so").exists()
+    assert (lib_dir / "libz.so.1").read_bytes() == b"zlib"
+    assert (lib_dir / "libavcodec.so").is_symlink()
+    assert (lib_dir / "libavcodec.so").read_bytes() == b"avcodec"
+
+    # Existing cached extractions from older builds are pruned in place.
+    (lib_dir / "libmediandk.so").write_bytes(b"old-wrapper")
+    (lib_dir / "libz.so").write_bytes(b"old-z")
+    module._extract_ffmpeg(payload, target, "payload-id")
+    assert not (lib_dir / "libmediandk.so").exists()
+    assert not (lib_dir / "libz.so").exists()
+    assert (lib_dir / "libz.so.1").is_file()
+
+
 def test_embedded_launcher_enables_hardware_encoder_with_fallback(monkeypatch):
     server_path = (
         Path(__file__).resolve().parents[2]

@@ -347,9 +347,9 @@ def test_default_keeps_4k_source_quality():
     assert catalog.specs[default.id].needs_ffmpeg is False
 
 
-def test_default_switches_container_when_only_webm_has_best_quality():
+def test_default_prefers_instant_h264_1080p_over_slower_4k_transcode():
     info = {
-        "title": "WebM-only 4K",
+        "title": "4K video with a 1080p H.264 stream",
         "duration": 30,
         "formats": [
             _fmt("313", "webm", vcodec="vp9", height=2160, width=3840, fps=30, tbr=12000, filesize=45_000_000),
@@ -360,10 +360,34 @@ def test_default_switches_container_when_only_webm_has_best_quality():
     }
     catalog = build_format_catalog(info, ffmpeg_available=True)
     default = catalog.specs[catalog.default_option_id]
-    assert default.quality == "2160p"
+    # H.264 + AAC needs no conversion, so it is the fast default even though a
+    # 4K VP9 source exists. The 4K option stays selectable and best-quality.
+    assert default.quality == "1080p"
+    assert default.output_ext == "mp4"
+    assert catalog.default_format == "mp4"
+    assert catalog.specs[default.id].format_selector == "137+140"
+    assert default.recommended is True
+    best = [o for g in catalog.groups for o in g["options"] if o["best_quality"]]
+    assert len(best) == 1 and best[0]["quality"] == "2160p"
+
+
+def test_default_prefers_faster_vp9_over_av1_when_transcode_is_required():
+    info = {
+        "title": "4K without H.264",
+        "duration": 30,
+        "formats": [
+            _fmt("401", "mp4", vcodec="av01.0.16M.08", height=2160, width=3840, fps=60, tbr=18000, filesize=67_500_000),
+            _fmt("315", "webm", vcodec="vp9", height=2160, width=3840, fps=60, tbr=14000, filesize=52_500_000),
+            _fmt("251", "webm", acodec="opus", abr=160, filesize=600_000),
+            _fmt("140", "m4a", acodec="mp4a.40.2", abr=128, filesize=480_000),
+        ],
+    }
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+    default = catalog.specs[catalog.default_option_id]
+    # VP9 decodes much faster than AV1 on phones without AV1 hardware decode.
+    assert default.quality == "2160p60"
     assert default.output_ext == "webm"
-    assert catalog.default_format == "webm"
-    assert catalog.specs[default.id].format_selector == "313+251"
+    assert catalog.specs[default.id].format_selector == "315+251"
     assert default.recommended is True
 
 

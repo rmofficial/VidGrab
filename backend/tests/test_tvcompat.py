@@ -176,8 +176,8 @@ def test_build_ffmpeg_command_transcode_video_and_audio(tmp_path):
     cmd = build_ffmpeg_command("ffmpeg", source, output, streams, force_transcode=True)
     joined = " ".join(cmd)
     assert "-c:v libx264" in joined
-    assert "-preset superfast" in joined
-    assert "-crf 21" in joined
+    assert "-preset ultrafast" in joined
+    assert "-crf 23" in joined
     assert "-progress pipe:1" in joined
     assert "-pix_fmt yuv420p" in joined
     assert "-profile:v main" in joined
@@ -209,10 +209,10 @@ def test_build_ffmpeg_command_transcode_keeps_compatible_audio_copy(tmp_path):
     assert "-c:v libx264" in joined
     assert "-c:a copy" in joined
     assert "-c:a aac" not in joined
-    # 4K sources keep the fast x264 preset with a quality-preserving CRF, and
-    # even dimensions skip the scale filter.
-    assert "-preset superfast" in joined
-    assert "-crf 22" in joined
+    # 4K sources use the fastest x264 preset with a sensible CRF, and even
+    # dimensions skip the scale filter.
+    assert "-preset ultrafast" in joined
+    assert "-crf 23" in joined
     assert "-vf" not in cmd
 
 
@@ -223,8 +223,8 @@ def test_build_ffmpeg_command_keeps_scale_filter_for_odd_or_unknown_dimensions(t
     cmd = build_ffmpeg_command("ffmpeg", source, output, streams)
     assert "-vf" in cmd
     assert "scale=trunc(iw/2)*2:trunc(ih/2)*2" in cmd
-    assert "-preset" in cmd and cmd[cmd.index("-preset") + 1] == "superfast"
-    assert "-crf" in cmd and cmd[cmd.index("-crf") + 1] == "21"
+    assert "-preset" in cmd and cmd[cmd.index("-preset") + 1] == "ultrafast"
+    assert "-crf" in cmd and cmd[cmd.index("-crf") + 1] == "23"
 
 
 def test_hardware_encode_bitrate_ladder():
@@ -252,6 +252,7 @@ def test_build_ffmpeg_command_hardware_encoder_uses_bitrate_not_crf(tmp_path):
     )
     cmd = build_ffmpeg_command("ffmpeg", source, output, streams, video_encoder="h264_mediacodec")
     assert cmd[cmd.index("-c:v") + 1] == "h264_mediacodec"
+    assert cmd[cmd.index("-ndk_codec") + 1] == "1"
     assert cmd[cmd.index("-b:v") + 1] == "16000k"
     assert cmd[cmd.index("-maxrate") + 1] == "16000k"
     assert cmd[cmd.index("-bufsize") + 1] == "32M"
@@ -326,8 +327,8 @@ def test_ensure_universal_mp4_hardware_failure_falls_back_to_libx264_and_remembe
     assert len(calls) == 2
     assert calls[0][calls[0].index("-c:v") + 1] == "h264_mediacodec"
     assert calls[1][calls[1].index("-c:v") + 1] == "libx264"
-    assert calls[1][calls[1].index("-preset") + 1] == "superfast"
-    assert calls[1][calls[1].index("-crf") + 1] == "21"
+    assert calls[1][calls[1].index("-preset") + 1] == "ultrafast"
+    assert calls[1][calls[1].index("-crf") + 1] == "23"
     assert tvcompat.hardware_encoder_available("h264_mediacodec") is False
     assert not list(tmp_path.glob("*.tv-tmp*"))
 
@@ -346,6 +347,74 @@ def test_ensure_universal_mp4_hardware_failure_falls_back_to_libx264_and_remembe
     calls = json.loads(fallback_log.read_text(encoding="utf-8"))
     assert len(calls) == 3
     assert calls[2][calls[2].index("-c:v") + 1] == "libx264"
+
+
+def test_hardware_failure_at_4k_does_not_disable_1440p(tmp_path):
+    payload_4k = _probe_payload(video="vp9", audio="opus")
+    payload_4k["streams"][0].update(width=3840, height=2160)
+    probe4 = tmp_path / "probe4.py"
+    probe4.write_text(
+        f"#!{sys.executable}\nimport json\nprint(json.dumps({payload_4k!r}))\n",
+        encoding="utf-8",
+    )
+    probe4.chmod(0o755)
+    payload_1440 = _probe_payload(video="vp9", audio="opus")
+    payload_1440["streams"][0].update(width=2560, height=1440)
+    probe1440 = tmp_path / "probe1440.py"
+    probe1440.write_text(
+        f"#!{sys.executable}\nimport json\nprint(json.dumps({payload_1440!r}))\n",
+        encoding="utf-8",
+    )
+    probe1440.chmod(0o755)
+    calls_log = tmp_path / "calls.json"
+    ffmpeg = _write_tool(
+        tmp_path / "res-ffmpeg",
+        "import json, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        f"log = pathlib.Path({str(calls_log)!r})\n"
+        "calls = json.loads(log.read_text()) if log.is_file() else []\n"
+        "calls.append(args)\n"
+        "log.write_text(json.dumps(calls))\n"
+        "codec = args[args.index('-c:v') + 1] if '-c:v' in args else ''\n"
+        "bitrate = args[args.index('-b:v') + 1] if '-b:v' in args else ''\n"
+        "if codec == 'h264_mediacodec' and bitrate == '16000k':\n"
+        "    sys.stderr.write('4K encoder limit exceeds config\\n')\n"
+        "    raise SystemExit(3)\n"
+        "pathlib.Path(args[-1]).write_bytes(b'CONVERTED')\n",
+    )
+    settings = _hardware_settings()
+    source4k = tmp_path / "4k.webm"
+    source4k.write_bytes(b"4k-data")
+    target4k = tmp_path / "Final4k.mp4"
+    ensure_universal_mp4(
+        settings,
+        source4k,
+        target4k,
+        ffmpeg_override=ffmpeg,
+        ffprobe_override=str(probe4),
+    )
+    assert target4k.read_bytes() == b"CONVERTED"
+    assert tvcompat.hardware_encoder_available("h264_mediacodec", longest_side=3840) is False
+    assert tvcompat.hardware_encoder_available("h264_mediacodec", longest_side=2560) is True
+
+    source1440 = tmp_path / "1440.webm"
+    source1440.write_bytes(b"1440-data")
+    target1440 = tmp_path / "Final1440.mp4"
+    ensure_universal_mp4(
+        settings,
+        source1440,
+        target1440,
+        ffmpeg_override=ffmpeg,
+        ffprobe_override=str(probe1440),
+    )
+    calls = json.loads(calls_log.read_text(encoding="utf-8"))
+    # 4K hardware + 4K software fallback + 1440p hardware (not software).
+    assert len(calls) == 3
+    assert calls[0][calls[0].index("-c:v") + 1] == "h264_mediacodec"
+    assert calls[1][calls[1].index("-c:v") + 1] == "libx264"
+    assert calls[2][calls[2].index("-c:v") + 1] == "h264_mediacodec"
+    assert calls[2][calls[2].index("-b:v") + 1] == "10000k"
+    assert calls[2][calls[2].index("-ndk_codec") + 1] == "1"
 
 
 def test_ensure_universal_mp4_uses_software_for_8k_and_audio_only_transcode(tmp_path):

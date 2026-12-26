@@ -40,6 +40,50 @@ _BUNDLED_FFMPEG_VERSION = (
 )
 
 
+# Bundled Termux wrapper/system-compat libraries must not shadow Android's
+# own libraries in LD_LIBRARY_PATH. The wrapper libmediandk/libandroid try to
+# dlopen system libraries while bundled unversioned libz/liblzma aliases
+# shadow the system copies those libraries depend on, which breaks FFmpeg's
+# MediaCodec backend ("Failed to create encoder"). Versioned sonames
+# (libz.so.1, liblzma.so.5, libxml2.so.16, ...) stay extracted for FFmpeg;
+# only conflicting names are skipped/pruned.
+_SHADOWED_SYSTEM_LIBS = frozenset(
+    {
+        "libOpenSLES.so",
+        "libandroid.so",
+        "liblzma.so",
+        "libmediandk.so",
+        "libpng.so",
+        "libxml2.so",
+        "libz.so",
+    }
+)
+
+
+def _prune_shadowed_ffmpeg_libs(target: Path) -> None:
+    """Remove bundled libraries that shadow Android system libraries."""
+    lib_dir = Path(target) / "usr" / "lib"
+    if not lib_dir.is_dir():
+        return
+    removed = 0
+    try:
+        entries = list(lib_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.name not in _SHADOWED_SYSTEM_LIBS:
+            continue
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                continue
+            entry.unlink()
+            removed += 1
+        except OSError:
+            continue
+    if removed:
+        logger.info("Removed %d shadowed system library entries from FFmpeg payload", removed)
+
+
 def _zip_fingerprint(zip_path: Path) -> str:
     """Content-derived stamp stable across APK reinstalls/updates.
 
@@ -127,11 +171,13 @@ def _extract_ffmpeg(zip_path: Path, target: Path, payload_id: str = "") -> None:
     except OSError:
         marker_text = ""
     if marker_text == stamp:
+        _prune_shadowed_ffmpeg_libs(target)
         return
     if _legacy_extraction_complete(marker_text, zip_path, target):
         # v1.4.2 wrote a "zip_size:zip_mtime" marker. The extracted payload
         # matches this APK byte-for-byte, so upgrade the stamp in place
         # instead of re-extracting ~84 MB after an app update.
+        _prune_shadowed_ffmpeg_libs(target)
         try:
             marker.write_text(stamp + "\n", encoding="utf-8")
             logger.info("Reused existing FFmpeg extraction (upgraded stamp)")
@@ -158,6 +204,8 @@ def _extract_ffmpeg(zip_path: Path, target: Path, payload_id: str = "") -> None:
                 unix_mode = (info.external_attr >> 16) & 0xFFFF
                 if info.is_dir():
                     dest.mkdir(parents=True, exist_ok=True)
+                    continue
+                if Path(name).name in _SHADOWED_SYSTEM_LIBS:
                     continue
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if (unix_mode & 0o170000) == 0o120000:
