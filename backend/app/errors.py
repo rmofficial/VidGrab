@@ -102,6 +102,36 @@ def friendly_ytdlp_error(
         "media is copyright",
     ):
         return ("instagram_blocked", INSTAGRAM_BLOCKED_MESSAGE)
+    # yt-dlp's anonymous Instagram extractor reports public posts with this
+    # ambiguous message ("not available, rate-limit reached or login required").
+    # It is neither proof that the post is private nor a reason to tell the
+    # user to configure cookies; keep it an Instagram-specific fetch failure
+    # unless Instagram explicitly asked us to slow down.
+    if has("requested content is not available") or (
+        has("instagram")
+        and has(
+            "requested content is not available",
+            "rate-limit reached",
+            "rate limit reached",
+        )
+    ):
+        if has("please wait a few minutes", "too many requests"):
+            return ("instagram_rate_limited", INSTAGRAM_RATE_LIMITED_MESSAGE)
+        return ("instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE)
+    # Instagram's extractor also emits bare login/private wording for public
+    # posts when its web API rejects anonymous requests. Keep the generic
+    # login_required classification for other platforms, but treat Instagram's
+    # extraction message as a fetch failure unless the fast path already gave
+    # a concrete private/removed verdict.
+    if has("instagram") and has(
+        "login required",
+        "login_required",
+        "please log in",
+        "please sign in",
+        "private video",
+        "is private",
+    ):
+        return ("instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE)
 
     if has("drm", "digital rights management", "widevine", "fairplay", "playready"):
         return (
@@ -145,8 +175,7 @@ def friendly_ytdlp_error(
     ):
         return (
             "login_required",
-            "This video is private, members-only, or requires a login. Public videos work without cookies. "
-            + cookie_hint,
+            "This video is private, members-only, or requires a login. " + cookie_hint,
         )
     if has("live event", "is live", "live stream", "premieres in", "upcoming", "will begin"):
         return (

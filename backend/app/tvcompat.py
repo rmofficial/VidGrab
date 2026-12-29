@@ -245,6 +245,392 @@ def mp4_has_faststart(path: Path, *, max_boxes: int = 64) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class _Mp4Box:
+    kind: bytes
+    start: int
+    end: int
+
+
+def _read_mp4_box_header(handle: Any, position: int, limit: int) -> tuple[bytes, int, int] | None:
+    if position + 8 > limit:
+        return None
+    handle.seek(position)
+    header = handle.read(16)
+    if len(header) < 8:
+        return None
+    box_size = int.from_bytes(header[0:4], "big")
+    box_type = header[4:8]
+    header_len = 8
+    if box_size == 1:
+        if len(header) < 16:
+            return None
+        box_size = int.from_bytes(header[8:16], "big")
+        header_len = 16
+    elif box_size == 0:
+        box_size = limit - position
+    if box_size < header_len or position + box_size > limit:
+        return None
+    return box_type, position + header_len, position + box_size
+
+
+def _iter_mp4_boxes(handle: Any, start: int, end: int, *, max_boxes: int = 256):
+    position = start
+    count = 0
+    while position + 8 <= end and count < max_boxes:
+        parsed = _read_mp4_box_header(handle, position, end)
+        if parsed is None:
+            return
+        box_type, payload_start, box_end = parsed
+        yield _Mp4Box(box_type, payload_start, box_end)
+        position = box_end
+        count += 1
+
+
+def _iter_mp4_boxes_bytes(data: bytes, start: int, end: int, *, max_boxes: int = 256):
+    position = start
+    count = 0
+    while position + 8 <= end and count < max_boxes:
+        box_size = int.from_bytes(data[position : position + 4], "big")
+        box_type = data[position + 4 : position + 8]
+        header_len = 8
+        if box_size == 1:
+            if position + 16 > end:
+                return
+            box_size = int.from_bytes(data[position + 8 : position + 16], "big")
+            header_len = 16
+        elif box_size == 0:
+            box_size = end - position
+        if box_size < header_len or position + box_size > end:
+            return
+        yield _Mp4Box(box_type, position + header_len, position + box_size)
+        position += box_size
+        count += 1
+
+
+class _Mp4Bits:
+    def __init__(self, data: bytes):
+        self.data = data
+        self.position = 0
+
+    def read(self, bits: int) -> int:
+        value = 0
+        for _ in range(bits):
+            byte_index = self.position >> 3
+            if byte_index >= len(self.data):
+                raise ValueError("unexpected end of bitstream")
+            bit = (self.data[byte_index] >> (7 - (self.position & 7))) & 1
+            value = (value << 1) | bit
+            self.position += 1
+        return value
+
+    def ue(self) -> int:
+        zeros = 0
+        while self.read(1) == 0:
+            zeros += 1
+            if zeros > 32:
+                raise ValueError("Exp-Golomb code too long")
+        if zeros == 0:
+            return 0
+        return ((1 << zeros) - 1) + self.read(zeros)
+
+
+def _unescape_h264_nal(data: bytes) -> bytes:
+    out = bytearray()
+    zeros = 0
+    for byte in data:
+        if zeros >= 2 and byte == 3:
+            zeros = 0
+            continue
+        out.append(byte)
+        zeros = zeros + 1 if byte == 0 else 0
+    return bytes(out)
+
+
+_H264_HIGH_PROFILES = {100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135}
+
+
+def _parse_avcc_sps(payload: bytes) -> tuple[bool, int | None, int | None]:
+    if len(payload) < 7 or payload[0] != 1:
+        raise ValueError("invalid avcC")
+    num_sps = payload[5] & 0x1F
+    position = 6
+    if num_sps < 1 or position + 2 > len(payload):
+        raise ValueError("missing SPS")
+    sps_len = int.from_bytes(payload[position : position + 2], "big")
+    position += 2
+    if sps_len <= 0 or position + sps_len > len(payload):
+        raise ValueError("invalid SPS length")
+    sps = payload[position : position + sps_len]
+    if len(sps) < 4 or (sps[0] & 0x1F) != 7:
+        raise ValueError("not an SPS NAL")
+    bits = _Mp4Bits(_unescape_h264_nal(sps[1:]))
+    profile_idc = bits.read(8)
+    bits.read(8)  # constraint flags
+    bits.read(8)  # level_idc
+    bits.ue()  # seq_parameter_set_id
+    chroma_format_idc = 1
+    separate_colour_plane = 0
+    bit_depth_luma = 0
+    bit_depth_chroma = 0
+    if profile_idc in _H264_HIGH_PROFILES:
+        chroma_format_idc = bits.ue()
+        if chroma_format_idc == 3:
+            separate_colour_plane = bits.read(1)
+        bit_depth_luma = bits.ue()
+        bit_depth_chroma = bits.ue()
+    profile_ok = chroma_format_idc == 1 and separate_colour_plane == 0
+    bit_depth_ok = bit_depth_luma == 0 and bit_depth_chroma == 0
+    return bool(profile_ok and bit_depth_ok), chroma_format_idc, max(bit_depth_luma, bit_depth_chroma)
+
+
+def _read_mp4_descriptor(data: bytes, position: int, end: int) -> tuple[int, int, int]:
+    if position >= end:
+        raise ValueError("missing descriptor")
+    tag = data[position]
+    position += 1
+    size = 0
+    for _ in range(4):
+        if position >= end:
+            raise ValueError("truncated descriptor length")
+        byte = data[position]
+        position += 1
+        size = (size << 7) | (byte & 0x7F)
+        if not (byte & 0x80):
+            break
+    desc_end = position + size
+    if desc_end > end:
+        raise ValueError("descriptor exceeds box")
+    return tag, position, desc_end
+
+
+def _parse_mp4a_esds(payload: bytes, entry_channels: int | None) -> tuple[str, int | None] | None:
+    if entry_channels is not None and entry_channels > 2:
+        return None
+    if len(payload) < 8:
+        return None
+    try:
+        tag, start, end = _read_mp4_descriptor(payload, 4, len(payload))
+        if tag != 0x03:
+            return None
+        position = start
+        if position + 3 > end:
+            return None
+        position += 2  # ES_ID
+        flags = payload[position]
+        position += 1
+        if flags & 0x80:
+            position += 2
+        if flags & 0x40:
+            if position >= end:
+                return None
+            url_len = payload[position]
+            position += 1 + url_len
+        if flags & 0x20:
+            position += 2
+        if position > end:
+            return None
+        while position < end:
+            tag2, start2, end2 = _read_mp4_descriptor(payload, position, end)
+            if tag2 == 0x04:
+                if start2 + 13 > end2:
+                    return None
+                oti = payload[start2]
+                if oti not in (0x40, 0x66, 0x67, 0x68):
+                    return None
+                asc = b""
+                cursor = start2 + 13
+                if cursor < end2:
+                    tag3, start3, end3 = _read_mp4_descriptor(payload, cursor, end2)
+                    if tag3 == 0x05:
+                        asc = payload[start3:end3]
+                if not asc:
+                    return None
+                bits = _Mp4Bits(asc)
+                audio_object_type = bits.read(5)
+                if audio_object_type == 31:
+                    audio_object_type = 32 + bits.read(5)
+                sampling_frequency_index = bits.read(4)
+                if sampling_frequency_index == 15:
+                    bits.read(24)
+                channel_config = bits.read(4)
+                channels = channel_config or entry_channels
+                if audio_object_type != 2:
+                    return None
+                if channels is not None and not (1 <= channels <= 2):
+                    return None
+                return "LC", channels
+            position = end2
+    except (ValueError, IndexError):
+        return None
+    return None
+
+
+def _parse_mp4_sample_entry(entry: bytes, handler: str) -> MediaStreams | None:
+    if len(entry) < 16:
+        return None
+    fourcc = entry[4:8]
+    entry_size = len(entry)
+    if handler == "vide":
+        if fourcc not in {b"avc1", b"avc3"} or entry_size < 86:
+            return None
+        width = int.from_bytes(entry[32:34], "big") or None
+        height = int.from_bytes(entry[34:36], "big") or None
+        avcc: bytes | None = None
+        for box in _iter_mp4_boxes_bytes(entry, 86, entry_size):
+            if box.kind == b"avcC":
+                avcc = entry[box.start : box.end]
+                break
+        if avcc is None:
+            return None
+        try:
+            compatible, chroma, bit_depth = _parse_avcc_sps(avcc)
+        except (ValueError, IndexError):
+            return None
+        if not compatible:
+            return None
+        return MediaStreams(
+            video_codec="h264",
+            video_profile="",
+            pix_fmt="yuv420p",
+            width=width,
+            height=height,
+        )
+    if handler == "soun":
+        if fourcc != b"mp4a" or entry_size < 36:
+            return None
+        version = int.from_bytes(entry[16:18], "big")
+        if version != 0:
+            return None
+        entry_channels = int.from_bytes(entry[24:26], "big") or None
+        esds: bytes | None = None
+        for box in _iter_mp4_boxes_bytes(entry, 36, entry_size):
+            if box.kind == b"esds":
+                esds = entry[box.start : box.end]
+                break
+        if esds is None:
+            return None
+        parsed = _parse_mp4a_esds(esds, entry_channels)
+        if parsed is None:
+            return None
+        profile, channels = parsed
+        return MediaStreams(
+            video_codec="",
+            audio_codec="aac",
+            audio_profile=profile,
+            audio_channels=channels,
+        )
+    return None
+
+
+def sniff_universal_mp4(path: Path) -> MediaStreams | None:
+    """Fast pure-Python compatibility check for an already-universal MP4.
+
+    Returns :class:`MediaStreams` when the file is faststart (``moov`` before
+    ``mdat``), has an H.264 8-bit 4:2:0 video track and either no audio or
+    AAC-LC audio with at most stereo channels. Returns ``None`` for anything
+    uncertain or incompatible so callers fall back to the full FFmpeg probe.
+    This avoids spawning FFmpeg/ffprobe (and waiting for their extraction) for
+    the common direct H.264/AAC MP4 download.
+    """
+    path = Path(path)
+    if path.suffix.lower() != ".mp4":
+        return None
+    try:
+        total = path.stat().st_size
+        if total < 32:
+            return None
+        with path.open("rb") as handle:
+            saw_ftyp = False
+            moov: _Mp4Box | None = None
+            saw_mdat = False
+            for box in _iter_mp4_boxes(handle, 0, total, max_boxes=512):
+                if box.kind == b"ftyp":
+                    saw_ftyp = True
+                elif box.kind == b"moov":
+                    if saw_mdat:
+                        return None
+                    moov = box
+                elif box.kind == b"mdat":
+                    if moov is None:
+                        return None
+                    saw_mdat = True
+            if not (saw_ftyp and moov is not None and saw_mdat):
+                return None
+
+            video: MediaStreams | None = None
+            audio: MediaStreams | None = None
+            for trak in _iter_mp4_boxes(handle, moov.start, moov.end, max_boxes=256):
+                if trak.kind != b"trak":
+                    continue
+                handler = ""
+                stsd: _Mp4Box | None = None
+                for mdia in _iter_mp4_boxes(handle, trak.start, trak.end, max_boxes=64):
+                    if mdia.kind != b"mdia":
+                        continue
+                    for child in _iter_mp4_boxes(handle, mdia.start, mdia.end, max_boxes=64):
+                        if child.kind == b"hdlr":
+                            handle.seek(child.start)
+                            header = handle.read(12)
+                            if len(header) >= 12:
+                                handler = header[8:12].decode("latin1")
+                        elif child.kind == b"minf":
+                            for minf_child in _iter_mp4_boxes(handle, child.start, child.end, max_boxes=64):
+                                if minf_child.kind != b"stbl":
+                                    continue
+                                for stbl_child in _iter_mp4_boxes(
+                                    handle, minf_child.start, minf_child.end, max_boxes=64
+                                ):
+                                    if stbl_child.kind == b"stsd":
+                                        stsd = stbl_child
+                if handler not in {"vide", "soun"} or stsd is None:
+                    continue
+                if stsd.end - stsd.start < 16:
+                    return None
+                handle.seek(stsd.start)
+                header = handle.read(16)
+                if len(header) < 16:
+                    return None
+                entry_count = int.from_bytes(header[4:8], "big")
+                if entry_count < 1:
+                    return None
+                entry_size = int.from_bytes(header[8:12], "big")
+                # Keep the read bounded; real sample entries are a few hundred
+                # bytes, and anything huge should go through ffprobe instead.
+                if entry_size < 8 or entry_size > 1024 * 1024:
+                    return None
+                if stsd.start + 8 + entry_size > stsd.end:
+                    return None
+                entry = header[8:16] + handle.read(entry_size - 8)
+                if len(entry) != entry_size:
+                    return None
+                parsed = _parse_mp4_sample_entry(entry, handler)
+                if parsed is None:
+                    return None
+                if handler == "vide":
+                    if video is None:
+                        video = parsed
+                elif audio is None:
+                    audio = parsed
+            if video is None:
+                return None
+            streams = MediaStreams(
+                video_codec=video.video_codec,
+                video_profile=video.video_profile,
+                pix_fmt=video.pix_fmt,
+                width=video.width,
+                height=video.height,
+                audio_codec=audio.audio_codec if audio else "",
+                audio_profile=audio.audio_profile if audio else "",
+                audio_channels=audio.audio_channels if audio else None,
+            )
+            if streams.video_ok and streams.audio_ok:
+                return streams
+            return None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def is_universal_mp4(streams: MediaStreams, path: Path) -> bool:
     if path.suffix.lower() != ".mp4":
         return False
@@ -570,6 +956,16 @@ def _resolve_tools(settings: Any) -> tuple[str, str]:
     # Imported lazily so the standalone analyzer/tests don't create a cycle.
     from .analyzer import _find_binary
 
+    # The embedded app extracts its bundled FFmpeg payload in the background
+    # while the download is already running. Wait here — the first moment
+    # FFmpeg/ffprobe is actually needed — instead of before the download.
+    try:
+        from .runtime import ensure_ffmpeg_ready
+
+        ensure_ffmpeg_ready()
+    except Exception as exc:  # noqa: BLE001 - surface as a conversion error
+        raise TvCompatError("Built-in FFmpeg isn't available to prepare this video.") from exc
+
     ffmpeg = _find_binary(settings, "ffmpeg") or shutil.which("ffmpeg")
     ffprobe = _find_binary(settings, "ffprobe") or shutil.which("ffprobe")
     if not ffmpeg or not ffprobe:
@@ -654,6 +1050,31 @@ def ensure_universal_mp4(
     if not source.is_file():
         raise TvCompatError("The downloaded video file could not be found.")
     target.parent.mkdir(parents=True, exist_ok=True)
+
+    # Fast path: a direct H.264/AAC faststart MP4 is already universally
+    # compatible. Move it into place without waiting for FFmpeg extraction or
+    # spawning ffprobe at all. Anything uncertain falls back to the full probe.
+    fast_streams = sniff_universal_mp4(source)
+    cancel_event_checks = (
+        (cancel_event, TvCompatCancelled),
+        (pause_event, TvCompatPaused),
+    )
+    if fast_streams is not None:
+        mode = conversion_mode(fast_streams, source)
+        if mode == "copy":
+            for event, exc_type in cancel_event_checks:
+                if event is not None and event.is_set():
+                    raise exc_type()
+            if on_mode:
+                on_mode("copy")
+            if source.resolve() != target.resolve():
+                if target.exists():
+                    target.unlink()
+                try:
+                    os.replace(source, target)
+                except OSError:
+                    shutil.move(str(source), str(target))
+            return "copy"
 
     if ffmpeg_override and ffprobe_override:
         ffmpeg, ffprobe = ffmpeg_override, ffprobe_override
@@ -882,5 +1303,6 @@ __all__ = [
     "parse_probe_json",
     "probe_media",
     "reset_hardware_encoder_cache",
+    "sniff_universal_mp4",
     "video_encode_tuning",
 ]

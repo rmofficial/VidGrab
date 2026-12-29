@@ -952,20 +952,10 @@ class JobManager:
             self._persist_job_locked(job)
 
         option = job.option
-        needs_ffmpeg = option.needs_ffmpeg or option.kind == "video"
-        if needs_ffmpeg:
-            if not self.ffmpeg_available:
-                raise RuntimeError("FFmpeg is not available on the server")
-            # The embedded app extracts FFmpeg in the background so /health is
-            # instant; wait here only for jobs that actually need it.
-            with self._lock:
-                current = self._jobs.get(job.id)
-                if current is not None and current.status == "downloading":
-                    current.stage = "Preparing built-in FFmpeg…"
-            from .runtime import ensure_ffmpeg_ready
-
-            ensure_ffmpeg_ready()
-
+        # Start the network download immediately. FFmpeg is only needed once
+        # the transfer has finished (MP3 extraction, merging or an older
+        # container conversion), so waiting for it here used to stall every
+        # video job behind the embedded payload extraction for no reason.
         progress_state = _ProgressState(self, job)
         ydl_options = self._build_download_options(job, progress_state)
 
@@ -1608,6 +1598,13 @@ class _ProgressState:
                 stage = "Processing file…"
             self.manager._set_stage(self.job.id, "processing", stage, 97.0)
             self.manager._update(self.job.id, speed_bps=None, eta_seconds=None)
+            # yt-dlp calls the postprocessor hook right before an FFmpeg
+            # postprocessor runs. This is the earliest safe point to wait for
+            # the embedded FFmpeg payload: the download itself already ran
+            # at full speed without blocking on extraction.
+            from .runtime import ensure_ffmpeg_ready
+
+            ensure_ffmpeg_ready()
         elif status == "finished":
             self.manager._set_stage(self.job.id, "processing", "Finalizing file…", 99.0)
 

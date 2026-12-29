@@ -276,6 +276,7 @@ def test_fetch_fast_info_retries_alternate_embed_path_on_404(monkeypatch):
     assert info is not None
     assert calls == [
         "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/",
         "https://www.instagram.com/p/Dd9zglGT6sg/embed/captioned/",
     ]
 
@@ -292,7 +293,14 @@ def test_fetch_fast_info_reports_unavailable_after_both_404(monkeypatch):
         instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
     assert caught.value.code == "instagram_unavailable"
     assert caught.value.permanent is True
-    assert len(calls) == 2
+    assert calls == [
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/",
+        "https://www.instagram.com/p/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/p/Dd9zglGT6sg/embed/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/",
+        "https://www.instagram.com/p/Dd9zglGT6sg/",
+    ]
 
 
 def test_fetch_fast_info_rate_limit_does_not_retry_alternate_path(monkeypatch):
@@ -334,6 +342,67 @@ def test_fetch_fast_info_returns_none_for_other_sites(monkeypatch):
     assert instagram.fetch_instagram_fast_info("https://www.youtube.com/watch?v=test1234567") is None
 
 
+def test_fetch_fast_info_falls_back_to_public_page_metadata(monkeypatch):
+    calls = []
+    public_html = (
+        '<html><head><meta property="og:video" '
+        'content="https://scontent.cdninstagram.com/v/reel.mp4?oe=1&amp;x=2">'
+        '<meta property="og:description" content="Public reel caption">'
+        '<meta property="og:image" content="https://scontent.cdninstagram.com/thumb.jpg">'
+        '</head></html>'
+    )
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        if "/embed/" in request.full_url:
+            return _FakeResponse("<html>Login • Instagram</html>", request.full_url)
+        return _FakeResponse(public_html, request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    info = instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert info is not None
+    assert info["title"] == "Public reel caption"
+    assert info["formats"][0]["url"] == "https://scontent.cdninstagram.com/v/reel.mp4?oe=1&x=2"
+    assert calls[-1] == "https://www.instagram.com/reel/Dd9zglGT6sg/"
+
+
+def test_fetch_fast_info_resolves_share_redirect(monkeypatch):
+    calls = []
+    share_url = "https://www.instagram.com/share/BAxyz123/"
+    html = _embed_html(_sample_context())
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        if request.full_url == share_url:
+            return _FakeResponse(
+                '<link rel="canonical" href="https://www.instagram.com/reel/Dd9zglGT6sg/">',
+                "https://www.instagram.com/accounts/login/",
+            )
+        return _FakeResponse(html, request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    assert instagram.parse_instagram_url(share_url) is None
+    assert instagram.is_instagram_url(share_url) is True
+    info = instagram.fetch_instagram_fast_info(share_url, timeout=5)
+    assert info is not None
+    assert calls == [
+        share_url,
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+    ]
+
+
+def test_parse_public_html_reports_removed_or_login_shell():
+    with pytest.raises(InstagramFastError) as removed:
+        instagram.parse_instagram_public_html(
+            "<html>Sorry, this page isn't available</html>", IG_TARGET
+        )
+    assert removed.value.code == "instagram_unavailable"
+    assert removed.value.permanent is True
+    with pytest.raises(InstagramFastError) as shell:
+        instagram.parse_instagram_public_html("<html>Login • Instagram</html>", IG_TARGET)
+    assert shell.value.code == "instagram_fetch_failed"
+
+
 def test_friendly_errors_for_instagram_extractor_messages():
     code, message = friendly_ytdlp_error(
         Exception("ERROR: [Instagram] Dep1i9tvK5z: Instagram sent an empty media response. The post may be private.")
@@ -350,3 +419,22 @@ def test_friendly_errors_for_instagram_extractor_messages():
     code, message = friendly_ytdlp_error(Exception("ERROR: [Instagram] copyright_blocked is true"))
     assert code == "instagram_blocked"
     assert message == INSTAGRAM_BLOCKED_MESSAGE
+
+    code, message = friendly_ytdlp_error(
+        Exception(
+            "ERROR: [Instagram] Dd9zglGT6sg: Requested content is not available, "
+            "rate-limit reached or login required. Use --cookies"
+        )
+    )
+    assert code == "instagram_fetch_failed"
+    assert message == INSTAGRAM_FETCH_FAILED_MESSAGE
+    assert "Login required" not in message
+
+    code, message = friendly_ytdlp_error(Exception("ERROR: [Instagram] login required"))
+    assert code == "instagram_fetch_failed"
+    assert message == INSTAGRAM_FETCH_FAILED_MESSAGE
+
+    # Generic private-video errors still keep one concise login hint.
+    code, message = friendly_ytdlp_error(Exception("ERROR: Private video. Sign in if you've been granted access"))
+    assert code == "login_required"
+    assert message.count("Public videos work without cookies") == 1

@@ -1708,6 +1708,45 @@ def test_ffmpeg_ready_hook_runs_once_for_ffmpeg_jobs(tmp_path, monkeypatch):
         runtime.reset_ffmpeg_waiter()
 
 
+def test_download_starts_before_ffmpeg_wait_finishes(tmp_path, monkeypatch):
+    from app import runtime
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_waiter():
+        entered.set()
+        # Simulates a slow first-run FFmpeg payload extraction. The video
+        # bytes must already have been downloaded before this blocks.
+        assert release.wait(8.0)
+
+    runtime.reset_ffmpeg_waiter()
+    runtime.register_ffmpeg_waiter(blocking_waiter)
+    try:
+        with make_client(tmp_path, monkeypatch) as (client, _app):
+            analysis = _analyze(client)
+            merged = _find_option(analysis, "mp4", "1080p")
+            r = client.post(
+                "/api/v1/download",
+                json={"analysis_id": analysis["analysis_id"], "option_id": merged["id"]},
+            )
+            assert r.status_code == 200, r.text
+            job_id = r.json()["job_id"]
+            assert entered.wait(4.0), "merged video should reach its postprocessor hook"
+            snap = client.get(f"/api/v1/jobs/{job_id}").json()
+            # If the job had waited for FFmpeg before downloading, no bytes
+            # would be on disk (and no progress hook would have fired) yet.
+            assert snap["status"] == "downloading" or snap["status"] == "processing", snap
+            assert snap["downloaded_bytes"] > 0
+            assert snap["stage"] != "Preparing built-in FFmpeg…"
+            release.set()
+            job = _wait_for_job(client, job_id)
+            assert job["status"] == "ready", job
+    finally:
+        release.set()
+        runtime.reset_ffmpeg_waiter()
+
+
 # ----------------------------------------------------------- Instagram fast path
 def _instagram_fast_info():
     return {

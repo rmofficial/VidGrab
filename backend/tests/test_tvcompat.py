@@ -35,6 +35,79 @@ def _faststart_mp4_bytes() -> bytes:
     return _box(b"ftyp", b"isom") + _box(b"moov", b"meta") + _box(b"mdat", b"data")
 
 
+_AVCC_8BIT_420 = bytes.fromhex(
+    "014d400cffe10018674d400ceca0a0fd8088000003000800000300a078a14cb0"
+    "01000568ebe3cb20"
+)
+_AVCC_10BIT = bytes.fromhex(
+    "016e000cffe10019676e000ca6cd94141fb011000003000100000300140f142996"
+    "01000668ebe3cb22c0fdfafa00"
+)
+
+
+def _sample_stsd(entry: bytes) -> bytes:
+    return _box(b"stsd", b"\0" * 4 + (1).to_bytes(4, "big") + entry)
+
+
+def _mp4_trak(handler: bytes, entry: bytes) -> bytes:
+    hdlr = _box(b"hdlr", b"\0" * 8 + handler + b"\0" * 12)
+    return _box(b"trak", _box(b"mdia", hdlr + _box(b"minf", _box(b"stbl", _sample_stsd(entry)))))
+
+
+def _universal_mp4_bytes(
+    *,
+    faststart: bool = True,
+    avcc: bytes = _AVCC_8BIT_420,
+    channels: int = 2,
+    include_audio: bool = True,
+) -> bytes:
+    visual = (
+        b"\0" * 6
+        + (1).to_bytes(2, "big")
+        + b"\0" * 16
+        + (320).to_bytes(2, "big")
+        + (240).to_bytes(2, "big")
+        + b"\0" * 4
+        + b"\0" * 4
+        + b"\0" * 4
+        + (1).to_bytes(2, "big")
+        + b"\0" * 32
+        + (24).to_bytes(2, "big")
+        + (0xFFFF).to_bytes(2, "big")
+    )
+    video_entry = _box(b"avc1", visual + _box(b"avcC", avcc))
+    tracks = _mp4_trak(b"vide", video_entry)
+    if include_audio:
+        asc = bytes([0x12, (channels & 0x0F) << 3])
+        decoder_config = (
+            bytes([0x04, 17, 0x40, 0x15])
+            + b"\0" * 3
+            + b"\0" * 4
+            + b"\0" * 4
+            + bytes([0x05, 2]) + asc
+        )
+        es_content = b"\0\x01\0" + decoder_config
+        esds = _box(b"esds", b"\0" * 4 + bytes([0x03, len(es_content)]) + es_content)
+        audio_fields = (
+            b"\0" * 6
+            + (1).to_bytes(2, "big")
+            + b"\0" * 2
+            + b"\0" * 2
+            + b"\0" * 4
+            + channels.to_bytes(2, "big")
+            + (16).to_bytes(2, "big")
+            + b"\0" * 2
+            + b"\0" * 2
+            + (44100 << 16).to_bytes(4, "big")
+        )
+        audio_entry = _box(b"mp4a", audio_fields + esds)
+        tracks += _mp4_trak(b"soun", audio_entry)
+    ftyp = _box(b"ftyp", b"isom\0\0\0\0isom")
+    moov = _box(b"moov", tracks)
+    mdat = _box(b"mdat", b"\0" * 32)
+    return ftyp + moov + mdat if faststart else ftyp + mdat + moov
+
+
 def _probe_payload(*, video="h264", pix_fmt="yuv420p", audio="aac", profile="LC", channels=2, duration=None):
     streams = [
         {
@@ -715,3 +788,59 @@ def test_ensure_universal_mp4_reports_live_conversion_progress(tmp_path):
     assert any(item.speed == 2.5 for item in seen)
     args = json.loads(log.read_text(encoding="utf-8"))
     assert args[args.index("-progress") + 1] == "pipe:1"
+
+
+def test_sniff_universal_mp4_recognises_compatible_faststart_files(tmp_path):
+    good = tmp_path / "good.mp4"
+    good.write_bytes(_universal_mp4_bytes())
+    streams = tvcompat.sniff_universal_mp4(good)
+    assert streams is not None
+    assert (streams.video_codec, streams.pix_fmt) == ("h264", "yuv420p")
+    assert (streams.audio_codec, streams.audio_profile, streams.audio_channels) == ("aac", "LC", 2)
+    assert (streams.width, streams.height) == (320, 240)
+
+    mono = tmp_path / "mono.mp4"
+    mono.write_bytes(_universal_mp4_bytes(channels=1))
+    assert tvcompat.sniff_universal_mp4(mono) is not None
+
+    silent = tmp_path / "silent.mp4"
+    silent.write_bytes(_universal_mp4_bytes(include_audio=False))
+    assert tvcompat.sniff_universal_mp4(silent) is not None
+
+    # Incompatible or uncertain files must fall back to FFmpeg/ffprobe.
+    slow = tmp_path / "slow.mp4"
+    slow.write_bytes(_universal_mp4_bytes(faststart=False))
+    assert tvcompat.sniff_universal_mp4(slow) is None
+    deep = tmp_path / "deep.mp4"
+    deep.write_bytes(_universal_mp4_bytes(avcc=_AVCC_10BIT))
+    assert tvcompat.sniff_universal_mp4(deep) is None
+    surround = tmp_path / "surround.mp4"
+    surround.write_bytes(_universal_mp4_bytes(channels=6))
+    assert tvcompat.sniff_universal_mp4(surround) is None
+    not_mp4 = tmp_path / "good.webm"
+    not_mp4.write_bytes(_universal_mp4_bytes())
+    assert tvcompat.sniff_universal_mp4(not_mp4) is None
+
+
+def test_ensure_universal_mp4_fast_copy_never_spawns_ffmpeg(tmp_path, monkeypatch):
+    payload = _universal_mp4_bytes()
+    source = tmp_path / "media.mp4"
+    source.write_bytes(payload)
+    target = tmp_path / "Final.mp4"
+
+    def fail(*args, **kwargs):
+        raise AssertionError("FFmpeg/ffprobe must not be resolved for compatible MP4s")
+
+    monkeypatch.setattr(tvcompat, "_resolve_tools", fail)
+    monkeypatch.setattr(tvcompat, "probe_media", fail)
+    modes = []
+    mode = ensure_universal_mp4(
+        _hardware_settings(),
+        source,
+        target,
+        on_mode=modes.append,
+    )
+    assert mode == "copy"
+    assert modes == ["copy"]
+    assert target.read_bytes() == payload
+    assert not source.exists()

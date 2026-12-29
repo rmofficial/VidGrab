@@ -2238,11 +2238,11 @@
           await sleep(1000);
           continue;
         }
-        let delay = 800;
+        let delay = 350;
         if (job.phase === 'backend') {
           await pollBackend(job);
           const polled = getActive(jobId);
-          if (polled && polled.phase === 'backend' && polled.status === 'processing') delay = 1100;
+          if (polled && polled.phase === 'backend' && polled.status === 'processing') delay = 700;
         } else if (job.phase === 'ready') {
           const retryAt = numberOr(job.saveRetryAt, 0);
           if (retryAt > Date.now()) {
@@ -3095,7 +3095,7 @@
       note.hidden = true;
       note.textContent = '';
     }
-    part('file').textContent = job.fileName || 'Preparing file…';
+    part('file').textContent = job.fileName || 'Starting download…';
 
     const cancelBtn = card.querySelector('[data-action="cancel-job"]');
     const cancelling = !!job.cancelRequested && job.phase === 'backend';

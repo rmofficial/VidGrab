@@ -319,14 +319,13 @@ class DownloadService : Service() {
         } else if (active.isEmpty()) {
             val first = watchItems.first()
             val label = first.title?.takeIf { it.isNotBlank() } ?: "download"
-            val title = if (watchItems.size == 1) "Preparing $label" else "Preparing ${watchItems.size} downloads"
+            val title = if (watchItems.size == 1) "Downloading $label" else "Downloading ${watchItems.size} files"
             val avg = watchItems.map { it.progress.coerceIn(0.0, 100.0) }.average()
             val hasProgress = avg > 0.5
             builder
                 .setContentTitle(title)
                 .setContentText(
-                    if (hasProgress) "Server is preparing the file · ${avg.toInt()}%"
-                    else "Waiting for the server to finish…"
+                    if (hasProgress) "Downloading · ${avg.toInt()}%" else "Starting download…"
                 )
                 .setProgress(100, avg.toInt().coerceIn(0, 100), !hasProgress)
             addNotificationActions(builder)
@@ -346,7 +345,7 @@ class DownloadService : Service() {
             val indeterminate = !allKnown || knownTotal <= 0L
             val percent = if (indeterminate) 0 else ((done.toDouble() / knownTotal.toDouble()) * 100.0).toInt().coerceIn(0, 100)
             val text = if (indeterminate) {
-                "Preparing file…"
+                "Downloading…"
             } else {
                 "${formatBytes(done)} / ${formatBytes(knownTotal)} · $percent%"
             }
@@ -1158,7 +1157,7 @@ class DownloadService : Service() {
         private fun httpErrorMessage(code: Int): String = when (code) {
             401, 403 -> "The server rejected the download request."
             404, 410 -> "The download link expired. Please try again."
-            409 -> "The server is still preparing the file. Waiting for it to become ready."
+            409 -> "The download is still finishing. Waiting for it to become ready."
             408 -> "The server timed out preparing the file."
             429 -> "The server is busy. Waiting before trying again."
             else -> "The server returned HTTP $code while downloading the file."
@@ -1998,7 +1997,7 @@ class DownloadService : Service() {
                     WatchPoll.CONTINUE -> {
                         failures = 0
                         refreshNotification(false)
-                        sleepQuietly(700L)
+                        sleepQuietly(400L)
                     }
                 }
             }
