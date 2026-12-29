@@ -28,6 +28,10 @@ INSTAGRAM_FETCH_FAILED_MESSAGE = (
     "Instagram didn't return this video's details. Make sure the post is public and still available, "
     "then try again in a minute."
 )
+INSTAGRAM_PRIVATE_MESSAGE = (
+    "This Instagram post is private or limited to followers, so it can't be downloaded publicly "
+    "without access to that account."
+)
 PORNHUB_UNAVAILABLE_MESSAGE = (
     "This PornHub video isn't available. It may have been removed, made private, or the link is wrong."
 )

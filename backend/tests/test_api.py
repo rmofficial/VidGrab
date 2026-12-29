@@ -1877,6 +1877,37 @@ def test_analyze_instagram_permanent_photo_error_skips_ytdlp(tmp_path, monkeypat
         assert CountingYDL.calls == 0
 
 
+def test_analyze_instagram_private_share_error_skips_ytdlp_without_cookies(tmp_path, monkeypatch):
+    from app.errors import INSTAGRAM_PRIVATE_MESSAGE
+    from app.instagram import InstagramFastError
+
+    class CountingYDL(FakeAnalyzeYDL):
+        calls = 0
+
+        def extract_info(self, url, download=False):
+            type(self).calls += 1
+            return super().extract_info(url, download)
+
+    def fail_private(url, **kwargs):
+        raise InstagramFastError(
+            "instagram_private", INSTAGRAM_PRIVATE_MESSAGE, permanent=True
+        )
+
+    monkeypatch.setattr("app.instagram.fetch_instagram_fast_info", fail_private)
+    with make_client(tmp_path, monkeypatch) as (client, _app):
+        monkeypatch.setattr("app.analyzer.YoutubeDL", CountingYDL)
+        r = client.post(
+            "/api/v1/analyze",
+            json={"url": "https://www.instagram.com/share/ItFegJuar"},
+        )
+        assert r.status_code == 422, r.text
+        error = r.json()["error"]
+        assert error["code"] == "instagram_private"
+        assert error["message"] == INSTAGRAM_PRIVATE_MESSAGE
+        assert "Login required" not in error["message"]
+        assert CountingYDL.calls == 0
+
+
 def test_analyze_instagram_unavailable_fast_error_still_falls_back_to_ytdlp(tmp_path, monkeypatch):
     from app.errors import INSTAGRAM_UNAVAILABLE_MESSAGE
     from app.instagram import InstagramFastError

@@ -332,17 +332,22 @@ def test_fetch_fast_info_caches_by_shortcode_and_returns_copies(monkeypatch):
     first = instagram.fetch_instagram_fast_info(IG_URL + "?igsh=abc", timeout=9)
     second = instagram.fetch_instagram_fast_info("https://www.instagram.com/p/Dd9zglGT6sg/", timeout=9)
     assert first is not None and second is not None
-    assert len(calls) == 1
-    assert calls[0][0] == "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/"
-    assert calls[0][1] == "Mozilla/5.0"
-    assert calls[0][2] == 9.0
+    assert len(calls) == 2
+    assert {call[0] for call in calls} == {
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/",
+    }
+    assert any(call[1] == "Mozilla/5.0" for call in calls)
+    assert any("Chrome/" in (call[1] or "") for call in calls)
+    # Bounded concurrent HTML stage timeout.
+    assert all(call[2] == 5.0 for call in calls)
     assert first == second
 
     first["formats"][0]["url"] = "https://changed.example/video.mp4"
     third = instagram.fetch_instagram_fast_info(IG_URL, timeout=9)
     assert third is not None
     assert third["formats"][0]["url"].startswith("https://instagram.fccu9-3.fna.fbcdn.net/")
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 def test_fetch_fast_info_retries_alternate_embed_path_on_404(monkeypatch):
@@ -398,7 +403,11 @@ def test_fetch_fast_info_rate_limit_does_not_retry_alternate_path(monkeypatch):
     assert caught.value.code == "instagram_rate_limited"
     assert caught.value.permanent is False
     assert caught.value.message == INSTAGRAM_RATE_LIMITED_MESSAGE
-    assert len(calls) == 1
+    assert set(calls) == {
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/",
+    }
+    assert len(calls) == 2
 
 
 def test_fetch_fast_info_handles_timeout_without_alternate_retry(monkeypatch):
@@ -413,7 +422,11 @@ def test_fetch_fast_info_handles_timeout_without_alternate_retry(monkeypatch):
         instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
     assert caught.value.code == "instagram_fetch_failed"
     assert caught.value.permanent is False
-    assert len(calls) == 1
+    assert set(calls) == {
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/",
+    }
+    assert len(calls) == 2
 
 
 def test_fetch_fast_info_returns_none_for_other_sites(monkeypatch):
@@ -467,10 +480,12 @@ def test_fetch_fast_info_resolves_share_redirect(monkeypatch):
     assert instagram.is_instagram_url(share_url) is True
     info = instagram.fetch_instagram_fast_info(share_url, timeout=5)
     assert info is not None
-    assert calls == [
-        share_url,
+    assert calls[0] == share_url
+    assert set(calls[1:]) == {
         "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
-    ]
+        "https://www.instagram.com/reel/Dd9zglGT6sg/",
+    }
+    assert len(calls) == 3
 
 
 def test_parse_public_html_reports_removed_or_login_shell():
@@ -568,10 +583,10 @@ def test_fetch_fast_info_uses_public_page_when_embed_says_removed(monkeypatch):
     info = instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
     assert info is not None
     assert info["formats"][0]["url"].endswith("page-video.mp4?oe=TEST")
-    assert calls == [
+    assert set(calls) == {
         "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
         "https://www.instagram.com/reel/Dd9zglGT6sg/",
-    ]
+    }
 
 
 def test_fetch_fast_info_reports_unavailable_when_embed_and_page_have_no_media(monkeypatch):
@@ -622,10 +637,11 @@ def test_fetch_fast_info_uses_graphql_when_embed_and_page_html_are_shells(monkey
     assert info["title"] == "Public page caption"
     assert info["uploader"] == "naveensingh_bth"
     assert info["formats"][0]["url"].endswith("page-video.mp4?oe=TEST")
-    assert calls == [
+    assert set(calls) == {
         "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
         "https://www.instagram.com/reel/Dd9zglGT6sg/",
-    ]
+        "https://www.instagram.com/p/Dd9zglGT6sg/embed/captioned/",
+    }
 
 
 def test_graphql_media_does_not_use_removed_or_blocked_html_hints(monkeypatch):
@@ -907,6 +923,13 @@ def test_fetch_fast_info_enriches_embed_with_public_dash_qualities(monkeypatch):
     def fake_urlopen(request, timeout=None):
         if request.full_url.endswith("/embed/captioned/"):
             return _FakeResponse(_embed_html(_sample_context()), request.full_url)
+        if request.full_url == "https://www.instagram.com/reel/Dd9zglGT6sg/":
+            # A reduced login-shell public page: enrichment falls back to the
+            # anonymous public GraphQL media object.
+            return _FakeResponse(
+                "<html><title>Instagram</title><body>Login</body></html>",
+                request.full_url,
+            )
         raise AssertionError(f"unexpected network call: {request.full_url}")
 
     def fake_graphql(target, **kwargs):
@@ -1009,3 +1032,196 @@ def test_friendly_errors_never_report_login_required_for_instagram(raw, expected
         assert message == INSTAGRAM_FETCH_FAILED_MESSAGE
     else:
         assert message == INSTAGRAM_RATE_LIMITED_MESSAGE
+
+
+_RICH_DASH_MANIFEST = """<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT12.042S">
+  <Period>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v360" bandwidth="216589" codecs="vp09.00.21.08" width="360" height="640" FBQualityLabel="360p" FBContentLength="1567567">
+        <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v360.mp4?oe=1</BaseURL>
+      </Representation>
+      <Representation id="v540" bandwidth="603216" codecs="vp09.00.30.08" width="540" height="960" FBQualityLabel="540p" FBContentLength="4365781">
+        <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v540.mp4?oe=2</BaseURL>
+      </Representation>
+      <Representation id="v720" bandwidth="1068809" codecs="vp09.00.31.08" width="720" height="1280" FBQualityLabel="720p" FBContentLength="7735509">
+        <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v720.mp4?oe=3</BaseURL>
+      </Representation>
+      <Representation id="v1080" bandwidth="1459846" codecs="vp09.00.40.08" width="1080" height="1920" FBQualityLabel="1080p" FBContentLength="10565641">
+        <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v1080.mp4?oe=4</BaseURL>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.5">
+      <Representation id="a1" bandwidth="57770" codecs="mp4a.40.5" FBContentLength="419379">
+        <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/a1.m4a?oe=5</BaseURL>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>
+"""
+
+
+def test_parse_data_sjs_page_exposes_all_archival_qualities_and_labels_720p_primary():
+    # Like real rich pages: original metadata claims 1080x1920, while the
+    # muxed progressive video is actually the 720p tier.
+    media = _sample_public_page_media(
+        original_width=1080,
+        original_height=1920,
+        video_dash_manifest=_RICH_DASH_MANIFEST,
+    )
+    html = _public_page_html(media).replace(
+        'type="application/json" ', ""
+    )
+    info = instagram.parse_instagram_public_html(html, IG_TARGET)
+    primary = next(f for f in info["formats"] if f["format_id"] == INSTAGRAM_FAST_FORMAT_ID)
+    assert (primary["width"], primary["height"]) == (720, 1280)
+    assert primary.get("quality_hint") == "720p"
+    assert primary["vcodec"].startswith("avc1")
+    assert primary["acodec"].startswith("mp4a")
+    assert info["duration"] == 12.042
+
+    formats = {f["format_id"]: f for f in info["formats"]}
+    # The DASH copy of the 720p progressive stream is dropped; all other
+    # VP9 tiers remain, including 1080p, 540p and 360p.
+    assert "vidgrab_ig_dash_v720" not in formats
+    for rep in ("v360", "v540", "v1080"):
+        assert "vidgrab_ig_dash_" + rep in formats
+    assert formats["vidgrab_ig_dash_v1080"]["quality_hint"] == "1080p"
+    assert formats["vidgrab_ig_dash_v360"]["filesize"] == 1567567
+    assert "vidgrab_ig_dash_a1" in formats
+
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+    mp4_group = next(group for group in catalog.groups if group["id"] == "mp4")
+    assert [option["quality"] for option in mp4_group["options"]] == [
+        "1080p",
+        "720p",
+        "540p",
+        "360p",
+    ]
+    direct_option = next(
+        option
+        for option in mp4_group["options"]
+        if option["quality"] == "720p"
+    )
+    assert catalog.specs[direct_option["id"]].format_selector == INSTAGRAM_FAST_FORMAT_ID
+    assert catalog.specs[catalog.default_option_id].quality == "1080p"
+
+
+def test_manifest_same_pixel_dims_with_distinct_quality_labels_stay_selectable():
+    # Some reels list 7 quality tiers all encoded at 720x1280; only their
+    # FBQualityLabel differs. None of the lower tiers may collapse or be
+    # silently skipped as "720p duplicates".
+    manifest = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">
+      <Period><AdaptationSet contentType="video" mimeType="video/mp4">
+        <Representation id="v240" bandwidth="127557" codecs="vp09.00.31.08" width="720" height="1280" FBQualityLabel="240p" FBContentLength="192000">
+          <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v240.mp4</BaseURL>
+        </Representation>
+        <Representation id="v360" bandwidth="191594" codecs="vp09.00.31.08" width="720" height="1280" FBQualityLabel="360p" FBContentLength="288389">
+          <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v360.mp4</BaseURL>
+        </Representation>
+        <Representation id="v540" bandwidth="371694" codecs="vp09.00.31.08" width="720" height="1280" FBQualityLabel="540p" FBContentLength="559477">
+          <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v540.mp4</BaseURL>
+        </Representation>
+        <Representation id="v720" bandwidth="658540" codecs="vp09.00.31.08" width="720" height="1280" FBQualityLabel="720p" FBContentLength="991241">
+          <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v720.mp4</BaseURL>
+        </Representation>
+        <Representation id="v1080" bandwidth="900286" codecs="vp09.00.40.08" width="1080" height="1920" FBQualityLabel="1080p" FBContentLength="1355119">
+          <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v1080.mp4</BaseURL>
+        </Representation>
+      </AdaptationSet><AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.5">
+        <Representation id="a1" bandwidth="73315" codecs="mp4a.40.5" FBContentLength="110930">
+          <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/a1.m4a</BaseURL>
+        </Representation>
+      </AdaptationSet></Period></MPD>"""
+    media = _sample_public_page_media(
+        original_width=1080,
+        original_height=1920,
+        video_dash_manifest=manifest,
+    )
+    info = instagram._parse_public_page_media(media, IG_TARGET)
+    ids = {f["format_id"] for f in info["formats"]}
+    assert "vidgrab_ig_dash_v720" not in ids
+    for rep in ("v240", "v360", "v540", "v1080"):
+        assert "vidgrab_ig_dash_" + rep in ids
+    primary = next(f for f in info["formats"] if f["format_id"] == INSTAGRAM_FAST_FORMAT_ID)
+    assert (primary["width"], primary["height"]) == (720, 1280)
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+    mp4_group = next(group for group in catalog.groups if group["id"] == "mp4")
+    assert [option["quality"] for option in mp4_group["options"]] == [
+        "1080p",
+        "720p",
+        "540p",
+        "360p",
+        "240p",
+    ]
+
+
+def test_fetch_fast_info_merges_concurrent_embed_and_rich_page(monkeypatch):
+    import threading
+
+    calls = []
+    lock = threading.Lock()
+    rich_media = _sample_public_page_media(
+        original_width=1080,
+        original_height=1920,
+        video_dash_manifest=_RICH_DASH_MANIFEST,
+    )
+    public_html = _public_page_html(rich_media)
+
+    def fake_urlopen(request, timeout=None):
+        with lock:
+            calls.append(request.full_url)
+        if request.full_url.endswith("/embed/captioned/"):
+            return _FakeResponse(_embed_html(_sample_context()), request.full_url)
+        return _FakeResponse(public_html, request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    info = instagram.fetch_instagram_fast_info(IG_URL, timeout=5, use_cache=False)
+    assert info is not None
+    assert len(calls) == 2
+    assert "Comment “CAR” for the Prompt" == info["title"]
+    assert info["duration"] == 9.959
+    primary = info["formats"][0]
+    assert primary["format_id"] == INSTAGRAM_FAST_FORMAT_ID
+    assert (primary["width"], primary["height"]) == (720, 1280)
+    assert "vidgrab_ig_dash_v1080" in {f["format_id"] for f in info["formats"]}
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+    mp4_group = next(group for group in catalog.groups if group["id"] == "mp4")
+    assert [option["quality"] for option in mp4_group["options"]] == [
+        "1080p",
+        "720p",
+        "540p",
+        "360p",
+    ]
+
+
+def test_shared_private_followers_only_link_fails_fast_without_page_fetches(monkeypatch):
+    calls = []
+    share_url = "https://www.instagram.com/share/ItFegJuar"
+    long_code = "DfKQMi1To_bHyh58v7wcwFAeP4JRUIefB2Eaoo0"
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        return _FakeResponse(
+            "<html></html>",
+            f"https://www.instagram.com/reel/{long_code}/?fqnt=abc",
+        )
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.fetch_instagram_fast_info(share_url, timeout=5, use_cache=False)
+    exc = caught.value
+    assert exc.code == "instagram_private"
+    assert exc.permanent is True
+    assert "private or limited to followers" in exc.message
+    assert calls == [share_url]
+
+    # A directly pasted long share-code URL also fails immediately, without
+    # even resolving a redirect or hitting the embed endpoints.
+    calls.clear()
+    with pytest.raises(InstagramFastError) as direct:
+        instagram.fetch_instagram_fast_info(
+            f"https://www.instagram.com/reel/{long_code}/", timeout=5, use_cache=False
+        )
+    assert direct.value.code == "instagram_private"
+    assert calls == []

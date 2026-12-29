@@ -1021,6 +1021,7 @@
       instagram_no_video: 'Not a video',
       instagram_rate_limited: 'Instagram is limiting requests',
       instagram_fetch_failed: "Couldn't load Instagram video",
+      instagram_private: 'Private or followers-only Instagram post',
       pornhub_unavailable: 'PornHub video unavailable',
       pornhub_blocked: 'PornHub refused the request',
       pornhub_fetch_failed: "Couldn't load PornHub video",

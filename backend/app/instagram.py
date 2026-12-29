@@ -13,8 +13,10 @@ private, removed, blocked, photo or carousel posts.
 from __future__ import annotations
 
 import copy
+import gzip
 import html as html_lib
 import json
+import zlib
 import re
 import socket
 import threading
@@ -23,6 +25,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote, urlencode, urlsplit
@@ -32,6 +35,7 @@ from .errors import (
     INSTAGRAM_CAROUSEL_MESSAGE,
     INSTAGRAM_FETCH_FAILED_MESSAGE,
     INSTAGRAM_NO_VIDEO_MESSAGE,
+    INSTAGRAM_PRIVATE_MESSAGE,
     INSTAGRAM_RATE_LIMITED_MESSAGE,
     INSTAGRAM_UNAVAILABLE_MESSAGE,
 )
@@ -47,11 +51,22 @@ INSTAGRAM_FAST_FORMAT_ID = "vidgrab_ig"
 INSTAGRAM_DASH_FORMAT_PREFIX = "vidgrab_ig_dash_"
 
 EMBED_USER_AGENT = "Mozilla/5.0"
+# The regular public post page serves its full logged-out JSON (including the
+# multi-resolution VP9/AAC DASH manifest) only to a desktop-browser-like
+# request. The minimal UA used for the lightweight embed gets a reduced page.
+PUBLIC_PAGE_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
+)
 INSTAGRAM_REFERER = "https://www.instagram.com/"
 DOWNLOAD_HEADERS = {
     "User-Agent": EMBED_USER_AGENT,
     "Referer": INSTAGRAM_REFERER,
 }
+# Instagram appends 28 tracking/access characters to the 11-char shortcode in
+# share links for private/followers-only posts. Public share links redirect to
+# the plain 11-char canonical shortcode instead.
+_PRIVATE_SHARE_CODE_MIN_LENGTH = 29
 
 _SHORTCODE_RE = re.compile(r"^[A-Za-z0-9_-]{5,40}$")
 _CONTEXT_RE = re.compile(r'"contextJSON"\s*:\s*"((?:\\.|[^"\\])*)"')
@@ -221,6 +236,15 @@ def is_instagram_fast_format_selector(selector: str) -> bool:
     )
 
 
+def _is_private_share_code(code: str) -> bool:
+    """True for Instagram's private/followers-only share-link shortcode form.
+
+    Public share links redirect to a normal 11-char shortcode; private share
+    links append 28 extra characters to the shortcode (same rule yt-dlp uses).
+    """
+    return isinstance(code, str) and len(code) >= _PRIVATE_SHARE_CODE_MIN_LENGTH
+
+
 def _raise(code: str, *, permanent: bool = False) -> InstagramFastError:
     messages = {
         "instagram_unavailable": INSTAGRAM_UNAVAILABLE_MESSAGE,
@@ -229,6 +253,7 @@ def _raise(code: str, *, permanent: bool = False) -> InstagramFastError:
         "playlist_unsupported": INSTAGRAM_CAROUSEL_MESSAGE,
         "instagram_rate_limited": INSTAGRAM_RATE_LIMITED_MESSAGE,
         "instagram_fetch_failed": INSTAGRAM_FETCH_FAILED_MESSAGE,
+        "instagram_private": INSTAGRAM_PRIVATE_MESSAGE,
     }
     raise InstagramFastError(code, messages[code], permanent=permanent)
 
@@ -351,20 +376,8 @@ def _local_xml_name(tag: Any) -> str:
     return str(tag).rsplit("}", 1)[-1]
 
 
-def _dash_manifest_formats(
-    manifest: Any,
-    *,
-    primary_width: int | None,
-    primary_height: int | None,
-) -> list[dict[str, Any]]:
-    """Parse Instagram's public MPD manifest into yt-dlp format entries.
-
-    Video representations are video-only (H.264) and the manifest also carries
-    the matching AAC audio representation; ``build_format_catalog`` pairs them
-    into selectable merged MP4 options. The highest video resolution is usually
-    already covered by the muxed progressive ``video_url``, so skip an identical
-    DASH resolution to keep the fast direct-download option.
-    """
+def _manifest_video_representations(manifest: Any) -> list[dict[str, Any]]:
+    """Parse the public DASH MPD into plain video/audio representation dicts."""
     if not isinstance(manifest, str) or not manifest.strip():
         return []
     if len(manifest) > _MAX_JSON_BYTES:
@@ -377,9 +390,7 @@ def _dash_manifest_formats(
     except ET.ParseError:
         return []
 
-    formats: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
-    used_ids: set[str] = set()
+    reps: list[dict[str, Any]] = []
     for adaptation in root.iter():
         if _local_xml_name(adaptation.tag) != "AdaptationSet":
             continue
@@ -402,80 +413,215 @@ def _dash_manifest_formats(
             )
             raw_url = (base_el.text or "").strip() if base_el is not None else ""
             url = _safe_http_url(raw_url)
-            if not url or url in seen_urls:
+            if not url:
                 continue
-            codecs = (
-                rep.attrib.get("codecs")
-                or adaptation.attrib.get("codecs")
-                or ""
-            ).strip()
-            bandwidth = _positive_int(rep.attrib.get("bandwidth"))
-            size_bytes = _positive_int(rep.attrib.get("FBContentLength")) or _positive_int(
-                rep.attrib.get("contentLength")
+            reps.append(
+                {
+                    "kind": kind,
+                    "mime": mime,
+                    "url": url,
+                    "id": (rep.attrib.get("id") or "").strip(),
+                    "codecs": (
+                        rep.attrib.get("codecs")
+                        or adaptation.attrib.get("codecs")
+                        or ""
+                    ).strip(),
+                    "bandwidth": _positive_int(rep.attrib.get("bandwidth")),
+                    "size_bytes": _positive_int(rep.attrib.get("FBContentLength"))
+                    or _positive_int(rep.attrib.get("contentLength")),
+                    "width": _positive_int(rep.attrib.get("width")),
+                    "height": _positive_int(rep.attrib.get("height")),
+                    "frame_rate": rep.attrib.get("frameRate"),
+                    "quality_label": (rep.attrib.get("FBQualityLabel") or "").strip(),
+                }
             )
-            scheme = urlsplit(url).scheme.lower() or "https"
-            base_id = re.sub(r"[^A-Za-z0-9_-]", "", rep.attrib.get("id") or "")[:48]
-            if not base_id:
-                base_id = f"rep{len(formats) + 1}"
-            format_id = INSTAGRAM_DASH_FORMAT_PREFIX + base_id
-            suffix = 2
-            while format_id in used_ids:
-                format_id = f"{INSTAGRAM_DASH_FORMAT_PREFIX}{base_id}_{suffix}"
-                suffix += 1
+    return reps
 
-            entry: dict[str, Any]
-            if kind == "video":
-                width = _positive_int(rep.attrib.get("width"))
-                height = _positive_int(rep.attrib.get("height"))
-                if not width or not height:
+
+def _quality_hint_px(label: Any) -> int | None:
+    if not isinstance(label, str):
+        return None
+    match = re.match(r"^\s*(\d{3,4})p(?:60)?\s*$", label, re.IGNORECASE)
+    if not match:
+        return None
+    value = int(match.group(1))
+    if 144 <= value <= 4320:
+        return value
+    return None
+
+
+def _manifest_primary_video(
+    manifest: Any,
+) -> tuple[int, int, str | None] | None:
+    """Pick the progressive MP4's real resolution from the DASH ladder.
+
+    Instagram's media metadata (``original_width``/``original_height`` and the
+    embed ``dimensions``) describes the upload aspect/size, not the muxed
+    progressive transcode, which is capped around 720p. The DASH manifest
+    carries the actual rendition sizes/labels; the matching muxed stream is the
+    largest video tier with a short side <= 720. If every tier is larger, use
+    the smallest one.
+    """
+    candidates: list[tuple[int, int, int, str | None]] = []
+    for rep in _manifest_video_representations(manifest):
+        if rep["kind"] != "video":
+            continue
+        width, height = rep["width"], rep["height"]
+        if not width or not height:
+            continue
+        label = rep["quality_label"] or None
+        candidates.append((width, height, _quality_hint_px(label) or min(width, height), label))
+    if not candidates:
+        return None
+    within_cap = [item for item in candidates if min(item[0], item[1]) <= 720]
+    pool = within_cap or candidates
+    best = max(pool, key=lambda item: (min(item[0], item[1]), item[2], item[0] * item[1]))
+    return best[0], best[1], best[3]
+
+
+def _dash_manifest_formats(
+    manifest: Any,
+    *,
+    primary_width: int | None,
+    primary_height: int | None,
+    primary_quality_hint: str | None = None,
+) -> list[dict[str, Any]]:
+    """Parse Instagram's public MPD manifest into yt-dlp format entries.
+
+    Video representations are video-only (H.264 or VP9) and the manifest also
+    carries the matching AAC audio representation; ``build_format_catalog``
+    pairs them into selectable merged MP4/MKV options. The highest rendition
+    is usually already covered by the muxed progressive ``video_url``, so skip
+    the matching DASH rendition to keep the fast direct-download option. When
+    a manifest reuses the same pixel dimensions for multiple quality tiers
+    (e.g. 360p/540p/720p all encoded at 720x1280), keep every tier and expose
+    ``FBQualityLabel`` as its quality hint so the catalog stays distinct.
+    """
+    formats: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    used_ids: set[str] = set()
+    primary_hint = (primary_quality_hint or "").strip().lower()
+    primary_short = (
+        min(primary_width, primary_height)
+        if primary_width and primary_height
+        else None
+    )
+    for rep in _manifest_video_representations(manifest):
+        url = rep["url"]
+        if url in seen_urls:
+            continue
+        kind = rep["kind"]
+        mime = rep["mime"]
+        codecs = rep["codecs"]
+        bandwidth = rep["bandwidth"]
+        size_bytes = rep["size_bytes"]
+        scheme = urlsplit(url).scheme.lower() or "https"
+        base_id = re.sub(r"[^A-Za-z0-9_-]", "", rep["id"])[:48]
+        if not base_id:
+            base_id = f"rep{len(formats) + 1}"
+        format_id = INSTAGRAM_DASH_FORMAT_PREFIX + base_id
+        suffix = 2
+        while format_id in used_ids:
+            format_id = f"{INSTAGRAM_DASH_FORMAT_PREFIX}{base_id}_{suffix}"
+            suffix += 1
+
+        entry: dict[str, Any]
+        if kind == "video":
+            width = rep["width"]
+            height = rep["height"]
+            if not width or not height:
+                continue
+            quality_label = rep["quality_label"]
+            hint_px = _quality_hint_px(quality_label)
+            if (
+                primary_width
+                and primary_height
+                and width == primary_width
+                and height == primary_height
+            ):
+                # Only skip the one DASH tier that matches the muxed
+                # progressive stream, not every tier sharing its pixel size.
+                if hint_px is None or primary_short is None:
+                    if not primary_hint or not quality_label or (
+                        quality_label.strip().lower() == primary_hint
+                    ):
+                        continue
+                elif primary_hint:
+                    if quality_label.strip().lower() == primary_hint:
+                        continue
+                elif hint_px == primary_short:
                     continue
-                if (
-                    primary_width
-                    and primary_height
-                    and width == primary_width
-                    and height == primary_height
-                ):
-                    continue
-                entry = {
-                    "format_id": format_id,
-                    "url": url,
-                    "ext": "mp4",
-                    "protocol": scheme,
-                    "width": width,
-                    "height": height,
-                    "vcodec": codecs or "avc1",
-                    "acodec": "none",
-                    "http_headers": dict(DOWNLOAD_HEADERS),
-                }
-                fps = _parse_frame_rate(rep.attrib.get("frameRate"))
-                if fps:
-                    entry["fps"] = fps
-                if bandwidth:
-                    entry["tbr"] = round(bandwidth / 1000.0, 3)
+            entry = {
+                "format_id": format_id,
+                "url": url,
+                "ext": "mp4",
+                "protocol": scheme,
+                "width": width,
+                "height": height,
+                "vcodec": codecs or "avc1",
+                "acodec": "none",
+                "http_headers": dict(DOWNLOAD_HEADERS),
+            }
+            if quality_label:
+                entry["quality_hint"] = quality_label
+            fps = _parse_frame_rate(rep["frame_rate"])
+            if fps:
+                entry["fps"] = fps
+            if bandwidth:
+                entry["tbr"] = round(bandwidth / 1000.0, 3)
+        else:
+            if "mp4" in mime or codecs.lower().startswith("mp4a"):
+                ext = "m4a"
+            elif "webm" in mime:
+                ext = "webm"
             else:
-                if "mp4" in mime or codecs.lower().startswith("mp4a"):
-                    ext = "m4a"
-                elif "webm" in mime:
-                    ext = "webm"
-                else:
-                    ext = "m4a"
-                entry = {
-                    "format_id": format_id,
-                    "url": url,
-                    "ext": ext,
-                    "protocol": scheme,
-                    "vcodec": "none",
-                    "acodec": codecs or "mp4a.40.2",
-                    "http_headers": dict(DOWNLOAD_HEADERS),
-                }
-                if bandwidth:
-                    entry["abr"] = round(bandwidth / 1000.0, 3)
-            if size_bytes:
-                entry["filesize"] = size_bytes
-            seen_urls.add(url)
-            used_ids.add(format_id)
-            formats.append(entry)
+                ext = "m4a"
+            entry = {
+                "format_id": format_id,
+                "url": url,
+                "ext": ext,
+                "protocol": scheme,
+                "vcodec": "none",
+                "acodec": codecs or "mp4a.40.2",
+                "http_headers": dict(DOWNLOAD_HEADERS),
+            }
+            if bandwidth:
+                entry["abr"] = round(bandwidth / 1000.0, 3)
+        if size_bytes:
+            entry["filesize"] = size_bytes
+        seen_urls.add(url)
+        used_ids.add(format_id)
+        formats.append(entry)
     return formats
+
+
+_MPD_DURATION_RE = re.compile(
+    r'mediaPresentationDuration\s*=\s*["\']PT(?:(\d+)H)?(?:(\d+)M)?([\d.]+)S["\']'
+)
+
+
+def _dash_manifest_duration(manifest: Any) -> float | None:
+    """Read the video duration from the public MPD manifest (ISO-8601 PT)."""
+    if not isinstance(manifest, str) or not manifest.strip():
+        return None
+    if len(manifest) > _MAX_JSON_BYTES:
+        return None
+    upper = manifest.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        return None
+    match = _MPD_DURATION_RE.search(manifest)
+    if not match:
+        return None
+    try:
+        hours = int(match.group(1) or 0)
+        minutes = int(match.group(2) or 0)
+        seconds = float(match.group(3) or 0)
+    except (TypeError, ValueError):
+        return None
+    duration = hours * 3600 + minutes * 60 + seconds
+    if duration <= 0 or duration > 24 * 3600:
+        return None
+    return round(duration, 3)
 
 
 def _alternate_progressive_formats(
@@ -522,7 +668,12 @@ def _alternate_progressive_formats(
     return formats
 
 
-def _build_info(target: InstagramTarget, media: dict[str, Any]) -> dict[str, Any]:
+def _build_info(
+    target: InstagramTarget,
+    media: dict[str, Any],
+    *,
+    skip_primary_dash: bool = True,
+) -> dict[str, Any]:
     video_url = _safe_http_url(media.get("video_url"))
     if not video_url:
         _raise("instagram_fetch_failed")
@@ -530,7 +681,11 @@ def _build_info(target: InstagramTarget, media: dict[str, Any]) -> dict[str, Any
     dims = media.get("dimensions") if isinstance(media.get("dimensions"), dict) else {}
     width = _positive_int(dims.get("width")) or _positive_int(media.get("original_width")) or _positive_int(media.get("width"))
     height = _positive_int(dims.get("height")) or _positive_int(media.get("original_height")) or _positive_int(media.get("height"))
-    duration = _positive_float(media.get("video_duration")) or _positive_float(media.get("duration"))
+    duration = (
+        _positive_float(media.get("video_duration"))
+        or _positive_float(media.get("duration"))
+        or _dash_manifest_duration(media.get("video_dash_manifest"))
+    )
 
     owner = media.get("owner") if isinstance(media.get("owner"), dict) else {}
     uploader = _clean_single_line(owner.get("username") or owner.get("full_name"))
@@ -566,17 +721,24 @@ def _build_info(target: InstagramTarget, media: dict[str, Any]) -> dict[str, Any
             break
 
     scheme = urlsplit(video_url).scheme.lower() or "https"
+    # Instagram's progressive MP4 is H.264 + AAC; declaring the codecs makes
+    # the catalog label it correctly and keeps it the fast-path default.
     format_entry: dict[str, Any] = {
         "format_id": INSTAGRAM_FAST_FORMAT_ID,
         "url": video_url,
         "ext": "mp4",
         "protocol": scheme,
+        "vcodec": "avc1.4d401f",
+        "acodec": "mp4a.40.2",
         "http_headers": dict(DOWNLOAD_HEADERS),
     }
     if width:
         format_entry["width"] = width
     if height:
         format_entry["height"] = height
+    primary_hint = media.get("_primary_quality_hint")
+    if isinstance(primary_hint, str) and primary_hint.strip():
+        format_entry["quality_hint"] = primary_hint.strip()
 
     format_entries = [format_entry]
     format_entries.extend(
@@ -590,8 +752,9 @@ def _build_info(target: InstagramTarget, media: dict[str, Any]) -> dict[str, Any
     format_entries.extend(
         _dash_manifest_formats(
             media.get("video_dash_manifest"),
-            primary_width=width,
-            primary_height=height,
+            primary_width=width if skip_primary_dash else None,
+            primary_height=height if skip_primary_dash else None,
+            primary_quality_hint=primary_hint if skip_primary_dash else None,
         )
     )
 
@@ -732,16 +895,27 @@ def _canonical_from_public_html(html: str) -> InstagramTarget | None:
     return None
 
 
-_JSON_SCRIPT_RE = re.compile(
-    r"<script\b[^>]*type=[\"']application/json[\"'][^>]*>(.*?)</script>",
+_SCRIPT_TAG_RE = re.compile(
+    r"<script\b([^>]*)>(.*?)</script>",
     re.IGNORECASE | re.DOTALL,
+)
+_JSON_SCRIPT_ATTR_RE = re.compile(
+    r"(?:type\s*=\s*[\"']application/json[\"']|\bdata-sjs\b)",
+    re.IGNORECASE,
 )
 
 
 def _iter_json_script_payloads(html: str):
-    for match in _JSON_SCRIPT_RE.finditer(html):
-        raw = match.group(1).strip()
+    # The regular desktop post page embeds its full media object (including
+    # ``video_dash_manifest``) in data-sjs / application/json script tags.
+    # Match once per tag so large payloads are not JSON-decoded twice.
+    for match in _SCRIPT_TAG_RE.finditer(html):
+        if not _JSON_SCRIPT_ATTR_RE.search(match.group(1)):
+            continue
+        raw = match.group(2).strip()
         if not raw or len(raw) > _MAX_JSON_BYTES:
+            continue
+        if raw[0] not in "{[":
             continue
         try:
             yield json.loads(raw)
@@ -865,7 +1039,10 @@ def _display_uri_from_public_media(media: dict[str, Any]) -> str | None:
 
 
 def _parse_public_page_media(
-    media: dict[str, Any], target: InstagramTarget
+    media: dict[str, Any],
+    target: InstagramTarget,
+    *,
+    skip_primary_dash: bool = True,
 ) -> dict[str, Any]:
     media_type = _positive_int(media.get("media_type"))
     typename = str(media.get("__typename") or media.get("__isXIGPolarisMedia") or "")
@@ -911,18 +1088,23 @@ def _parse_public_page_media(
         _raise("instagram_fetch_failed")
 
     dims = media.get("dimensions") if isinstance(media.get("dimensions"), dict) else {}
-    width = (
-        _positive_int(media.get("original_width"))
-        or _positive_int(dims.get("width"))
-        or _positive_int(media.get("width"))
-        or version_width
-    )
-    height = (
-        _positive_int(media.get("original_height"))
-        or _positive_int(dims.get("height"))
-        or _positive_int(media.get("height"))
-        or version_height
-    )
+    manifest_primary = _manifest_primary_video(media.get("video_dash_manifest"))
+    primary_hint: str | None = None
+    if version_width and version_height:
+        width, height = version_width, version_height
+    elif manifest_primary is not None:
+        width, height, primary_hint = manifest_primary
+    else:
+        width = (
+            _positive_int(media.get("original_width"))
+            or _positive_int(dims.get("width"))
+            or _positive_int(media.get("width"))
+        )
+        height = (
+            _positive_int(media.get("original_height"))
+            or _positive_int(dims.get("height"))
+            or _positive_int(media.get("height"))
+        )
     raw_owner = media.get("user") if isinstance(media.get("user"), dict) else media.get("owner")
     raw_owner = raw_owner if isinstance(raw_owner, dict) else {}
     owner: dict[str, Any] = {}
@@ -939,6 +1121,8 @@ def _parse_public_page_media(
     media_info = dict(media)
     media_info["video_url"] = video_url
     media_info["dimensions"] = {"width": width, "height": height}
+    if primary_hint:
+        media_info["_primary_quality_hint"] = primary_hint
     if owner:
         media_info["owner"] = owner
     display_url = _display_uri_from_public_media(media)
@@ -952,10 +1136,15 @@ def _parse_public_page_media(
     )
     if duration:
         media_info["video_duration"] = duration
-    return _build_info(target, media_info)
+    return _build_info(target, media_info, skip_primary_dash=skip_primary_dash)
 
 
-def parse_instagram_public_html(html: str, target: InstagramTarget) -> dict[str, Any]:
+def parse_instagram_public_html(
+    html: str,
+    target: InstagramTarget,
+    *,
+    skip_primary_dash: bool = True,
+) -> dict[str, Any]:
     """Extract a public video from the regular post/reel page HTML.
 
     Public Instagram pages embed a JSON data payload containing a media object
@@ -972,7 +1161,9 @@ def parse_instagram_public_html(html: str, target: InstagramTarget) -> dict[str,
 
     page_media = _find_public_page_media(html, target)
     if page_media is not None:
-        return _parse_public_page_media(page_media, target)
+        return _parse_public_page_media(
+            page_media, target, skip_primary_dash=skip_primary_dash
+        )
 
     lower = html.lower()
     if any(needle in lower for needle in _RATE_LIMIT_NEEDLES):
@@ -1062,32 +1253,78 @@ def _http_error_body(exc: urllib.error.HTTPError) -> str:
     return str(raw or "")
 
 
+def _decode_html_body(raw: Any, headers: Any) -> str:
+    """Decode an HTTP body, transparently handling gzip/deflate responses."""
+    if not isinstance(raw, bytes):
+        return str(raw or "")
+    encoding = ""
+    if headers is not None:
+        try:
+            encoding = str(headers.get("Content-Encoding") or "").strip().lower()
+        except Exception:
+            encoding = ""
+    if encoding in {"gzip", "x-gzip"}:
+        try:
+            raw = gzip.decompress(raw)
+        except Exception:
+            pass
+    elif encoding == "deflate":
+        try:
+            raw = zlib.decompress(raw)
+        except Exception:
+            try:
+                raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+            except Exception:
+                pass
+    if len(raw) > _MAX_HTML_BYTES:
+        raw = raw[:_MAX_HTML_BYTES]
+    return raw.decode("utf-8", "replace")
+
+
 def _fetch_embed_html(
     url: str,
     *,
     timeout: float,
     proxy: str | None,
+    public_page: bool = False,
 ) -> tuple[str, str]:
+    headers = {
+        "User-Agent": EMBED_USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Encoding": "gzip, deflate",
+        "Referer": INSTAGRAM_REFERER,
+    }
+    if public_page:
+        # The full desktop page response includes every DASH quality tier.
+        # Gzip cuts the ~750 KB HTML to ~160 KB, which is dramatically faster
+        # and more reliable on mobile networks.
+        headers = {
+            "User-Agent": PUBLIC_PAGE_USER_AGENT,
+            "Accept": (
+                "text/html,application/xhtml+xml,application/xml;q=0.9,"
+                "image/avif,image/webp,*/*;q=0.8"
+            ),
+            "Accept-Language": "en-us,en;q=0.5",
+            "Accept-Encoding": "gzip, deflate",
+            "Referer": INSTAGRAM_REFERER,
+            "Sec-Fetch-Mode": "navigate",
+        }
     request = urllib.request.Request(
         url,
-        headers={
-            "User-Agent": EMBED_USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Accept-Encoding": "identity",
-            "Referer": INSTAGRAM_REFERER,
-        },
+        headers=headers,
         method="GET",
     )
     with _open_url(request, timeout=timeout, proxy=proxy) as response:
         status = int(getattr(response, "status", 200) or 200)
         final_url = str(response.geturl() if hasattr(response, "geturl") else url)
+        response_headers = getattr(response, "headers", None)
         raw = response.read(_MAX_HTML_BYTES)
     if status != 200:
         _raise("instagram_fetch_failed")
     if "/accounts/login" in final_url or "/challenge/" in final_url:
         _raise("instagram_fetch_failed")
-    html = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+    html = _decode_html_body(raw, response_headers)
     return html, final_url
 
 
@@ -1097,41 +1334,63 @@ def _resolve_share_target(
     timeout: float,
     proxy: str | None,
 ) -> InstagramTarget | None:
-    """Follow an Instagram ``/share/...`` redirect to its canonical post URL."""
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": EMBED_USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Accept-Encoding": "identity",
-            "Referer": INSTAGRAM_REFERER,
-        },
-        method="GET",
-    )
-    try:
-        with _open_url(request, timeout=timeout, proxy=proxy) as response:
-            final_url = str(response.geturl() if hasattr(response, "geturl") else url)
-            target = parse_instagram_url(final_url)
+    """Follow an Instagram ``/share/...`` redirect to its canonical post URL.
+
+    A lightweight HEAD redirect is enough on the normal path (the share URL
+    redirects to ``/reel/<code>/``); if HEAD does not expose a canonical post
+    URL, fall back to a single GET and read any canonical link in the body.
+    """
+    for method in ("HEAD", "GET"):
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": EMBED_USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Accept-Encoding": "gzip, deflate",
+                "Referer": INSTAGRAM_REFERER,
+            },
+            method=method,
+        )
+        try:
+            with _open_url(request, timeout=timeout, proxy=proxy) as response:
+                final_url = str(
+                    response.geturl() if hasattr(response, "geturl") else url
+                )
+                target = parse_instagram_url(final_url)
+                if target is not None:
+                    return target
+                response_headers = getattr(response, "headers", None)
+                raw = response.read(_MAX_HTML_BYTES)
+            html = _decode_html_body(raw, response_headers)
+            target = _canonical_from_public_html(html)
             if target is not None:
                 return target
-            raw = response.read(_MAX_HTML_BYTES)
-        html = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
-        return _canonical_from_public_html(html)
-    except urllib.error.HTTPError as exc:
-        body = _http_error_body(exc)
-        lower_body = body.lower()
-        if exc.code == 429 or any(needle in lower_body for needle in _RATE_LIMIT_NEEDLES):
-            _raise("instagram_rate_limited")
-        return None
-    except (TimeoutError, socket.timeout):
-        _raise("instagram_fetch_failed")
-    except urllib.error.URLError:
-        _raise("instagram_fetch_failed")
-    except InstagramFastError:
-        raise
-    except Exception:
-        return None
+        except urllib.error.HTTPError as exc:
+            body = _http_error_body(exc)
+            lower_body = body.lower()
+            if exc.code == 429 or any(
+                needle in lower_body for needle in _RATE_LIMIT_NEEDLES
+            ):
+                _raise("instagram_rate_limited")
+            if method == "HEAD" and exc.code in {400, 403, 405, 501}:
+                continue
+            return None
+        except (TimeoutError, socket.timeout):
+            if method == "HEAD":
+                continue
+            _raise("instagram_fetch_failed")
+        except urllib.error.URLError:
+            if method == "HEAD":
+                continue
+            _raise("instagram_fetch_failed")
+        except InstagramFastError:
+            raise
+        except Exception:
+            if method == "HEAD":
+                continue
+            return None
+    return None
 
 
 def _cookie_pairs_from_response(response: Any) -> dict[str, str]:
@@ -1172,13 +1431,14 @@ def _fetch_graphql_session(
                 "User-Agent": EMBED_USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml",
                 "Accept-Language": "en-US,en;q=0.9",
-                "Accept-Encoding": "identity",
+                "Accept-Encoding": "gzip, deflate",
             },
             method="GET",
         )
         try:
             with _open_url(request, timeout=timeout, proxy=proxy) as response:
                 cookies = _cookie_pairs_from_response(response)
+                response_headers = getattr(response, "headers", None)
                 raw = response.read(min(_MAX_HTML_BYTES, 1_000_000))
         except urllib.error.HTTPError as exc:
             body = _http_error_body(exc)
@@ -1197,7 +1457,7 @@ def _fetch_graphql_session(
         except Exception:
             _raise("instagram_fetch_failed")
 
-        html = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        html = _decode_html_body(raw, response_headers)
         csrf = cookies.get("csrftoken")
         if not csrf:
             import secrets
@@ -1405,21 +1665,127 @@ def _fetch_oembed_exists(
         return None
 
 
-def _video_qualities_in_info(info: dict[str, Any]) -> set[tuple[int, int]]:
-    qualities: set[tuple[int, int]] = set()
-    formats = info.get("formats")
-    if not isinstance(formats, list):
-        return qualities
+_INFO_METADATA_KEYS = (
+    "title",
+    "description",
+    "duration",
+    "uploader",
+    "channel",
+    "uploader_id",
+    "thumbnail",
+    "view_count",
+    "upload_date",
+)
+
+
+def _has_value(value: Any) -> bool:
+    return value not in (None, "", [], {})
+
+
+def _merge_public_info(
+    base_info: dict[str, Any], enriched_info: dict[str, Any]
+) -> dict[str, Any]:
+    """Merge richer public formats on top of the embed's viewer metadata.
+
+    The public page manifest has every DASH quality tier, while the embed has
+    the accurate progressive MP4 dimensions and rendered caption/duration. The
+    enriched primary progressive format inherits those dimensions and a DASH
+    video copy at the same resolution is dropped so the direct H.264 MP4 stays
+    the preferred fast download at that quality.
+    """
+    if not isinstance(base_info, dict) or not isinstance(base_info.get("formats"), list) or not base_info["formats"]:
+        return copy.deepcopy(enriched_info)
+    if not isinstance(enriched_info, dict) or not isinstance(enriched_info.get("formats"), list) or not enriched_info["formats"]:
+        return copy.deepcopy(base_info)
+
+    merged = copy.deepcopy(enriched_info)
+    for key in _INFO_METADATA_KEYS:
+        value = base_info.get(key)
+        if _has_value(value):
+            merged[key] = copy.deepcopy(value)
+    for key in ("id", "webpage_url", "original_url"):
+        if _has_value(base_info.get(key)):
+            merged[key] = copy.deepcopy(base_info[key])
+
+    base_primary = next(
+        (
+            fmt
+            for fmt in base_info["formats"]
+            if isinstance(fmt, dict)
+            and fmt.get("format_id") == INSTAGRAM_FAST_FORMAT_ID
+        ),
+        None,
+    )
+    formats = copy.deepcopy(enriched_info["formats"])
+    primary_width = primary_height = None
+    primary_hint = ""
     for fmt in formats:
+        if isinstance(fmt, dict) and fmt.get("format_id") == INSTAGRAM_FAST_FORMAT_ID:
+            if base_primary is not None:
+                # Prefer manifest-derived progressive dimensions. Only fill
+                # gaps (e.g. a legacy page without dimensions/codecs) from
+                # the embed copy.
+                for key in ("width", "height"):
+                    if not _positive_int(fmt.get(key)):
+                        value = _positive_int(base_primary.get(key))
+                        if value:
+                            fmt[key] = value
+                for key in ("vcodec", "acodec"):
+                    if not _has_value(fmt.get(key)) and _has_value(base_primary.get(key)):
+                        fmt[key] = base_primary[key]
+                if not _has_value(fmt.get("quality_hint")) and _has_value(
+                    base_primary.get("quality_hint")
+                ):
+                    fmt["quality_hint"] = base_primary["quality_hint"]
+            primary_width = _positive_int(fmt.get("width"))
+            primary_height = _positive_int(fmt.get("height"))
+            primary_hint = str(fmt.get("quality_hint") or "").strip().lower()
+            break
+
+    filtered: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
+
+    def add_format(fmt: Any) -> None:
         if not isinstance(fmt, dict):
+            return
+        fmt_id = str(fmt.get("format_id") or "")
+        url = fmt.get("url")
+        if fmt_id and fmt_id in seen_ids:
+            return
+        if isinstance(url, str) and url and url in seen_urls:
+            return
+        if (
+            fmt_id.startswith(INSTAGRAM_DASH_FORMAT_PREFIX)
+            and str(fmt.get("vcodec") or "").strip().lower() != "none"
+            and primary_width
+            and primary_height
+            and _positive_int(fmt.get("width")) == primary_width
+            and _positive_int(fmt.get("height")) == primary_height
+        ):
+            rep_hint = str(fmt.get("quality_hint") or "").strip().lower()
+            # Skip only the DASH copy of the muxed stream itself; tiers that
+            # share pixel dimensions but have a distinct FBQualityLabel stay.
+            if not rep_hint or not primary_hint or rep_hint == primary_hint:
+                return
+        if fmt_id:
+            seen_ids.add(fmt_id)
+        if isinstance(url, str) and url:
+            seen_urls.add(url)
+        filtered.append(fmt)
+
+    for fmt in formats:
+        add_format(fmt)
+    # Keep any alternate progressive variants known only from the embed.
+    for fmt in base_info["formats"]:
+        if isinstance(fmt, dict) and fmt.get("format_id") == INSTAGRAM_FAST_FORMAT_ID:
             continue
-        if str(fmt.get("vcodec") or "").strip().lower() == "none":
-            continue
-        width = _positive_int(fmt.get("width"))
-        height = _positive_int(fmt.get("height"))
-        if width and height:
-            qualities.add((width, height))
-    return qualities
+        add_format(copy.deepcopy(fmt))
+
+    if not filtered:
+        return copy.deepcopy(base_info)
+    merged["formats"] = filtered
+    return merged
 
 
 def _enrich_with_public_graphql(
@@ -1429,16 +1795,10 @@ def _enrich_with_public_graphql(
     timeout: float,
     proxy: str | None,
 ) -> dict[str, Any]:
-    """Add the public DASH quality ladder when the embed only has one MP4.
+    """Add a public DASH quality ladder when the page response was reduced.
 
-    The embed page exposes a single muxed ``video_url``. Instagram's public post
-    query (the same anonymous GraphQL request used by the regular web page)
-    also carries ``video_dash_manifest`` with lower video qualities and audio,
-    which restores the selectable quality options users expect. Enrichment is
-    best-effort: any failure keeps the fast embed result untouched.
+    Best-effort: any failure keeps the embed result untouched.
     """
-    if len(_video_qualities_in_info(info)) > 1:
-        return info
     try:
         media = _fetch_graphql_media(target, timeout=timeout, proxy=proxy)
         if not isinstance(media, dict):
@@ -1450,33 +1810,88 @@ def _enrich_with_public_graphql(
         return info
     if not isinstance(enriched, dict):
         return info
-    formats = enriched.get("formats")
-    if not isinstance(formats, list) or not formats:
-        return info
+    return _merge_public_info(info, enriched)
 
-    merged = copy.deepcopy(enriched)
-    # Keep the embed's user-facing metadata (it has the precise duration and
-    # caption rendered for anonymous viewers) and only borrow the richer
-    # public query formats plus its more accurate original dimensions.
-    for key in (
-        "title",
-        "description",
-        "duration",
-        "uploader",
-        "channel",
-        "uploader_id",
-        "thumbnail",
-        "view_count",
-        "upload_date",
-    ):
-        value = info.get(key)
-        if value not in (None, "", [], {}):
-            merged[key] = copy.deepcopy(value)
-    merged["id"] = info.get("id") or merged.get("id")
-    merged["webpage_url"] = info.get("webpage_url") or merged.get("webpage_url")
-    merged["original_url"] = info.get("original_url") or merged.get("original_url")
-    merged["formats"] = formats
-    return merged
+
+def _run_html_stage(
+    url: str,
+    target: InstagramTarget,
+    parser_kind: str,
+    *,
+    timeout: float,
+    proxy: str | None,
+    public_page: bool,
+) -> dict[str, Any]:
+    """Fetch and parse one public HTML page without raising soft errors."""
+    result: dict[str, Any] = {
+        "info": None,
+        "soft": [],
+        "definitive": None,
+        "removed_hint": False,
+        "rate_limited": False,
+        "fatal": None,
+    }
+    try:
+        html, _final_url = _fetch_embed_html(
+            url, timeout=timeout, proxy=proxy, public_page=public_page
+        )
+    except urllib.error.HTTPError as exc:
+        body = _http_error_body(exc)
+        lower_body = body.lower()
+        if exc.code == 429 or any(
+            needle in lower_body for needle in _RATE_LIMIT_NEEDLES
+        ):
+            result["rate_limited"] = True
+            result["fatal"] = InstagramFastError(
+                "instagram_rate_limited", INSTAGRAM_RATE_LIMITED_MESSAGE
+            )
+        elif exc.code in {400, 404}:
+            result["removed_hint"] = True
+        else:
+            result["soft"].append(
+                InstagramFastError(
+                    "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE
+                )
+            )
+        return result
+    except (TimeoutError, socket.timeout, urllib.error.URLError):
+        result["fatal"] = InstagramFastError(
+            "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE
+        )
+        return result
+    except InstagramFastError as exc:
+        if exc.code == "instagram_rate_limited":
+            result["rate_limited"] = True
+            result["fatal"] = exc
+        else:
+            result["soft"].append(exc)
+        return result
+    except Exception:
+        result["soft"].append(
+            InstagramFastError(
+                "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE
+            )
+        )
+        return result
+
+    try:
+        if parser_kind == "page":
+            info = parse_instagram_public_html(
+                html, target, skip_primary_dash=True
+            )
+        else:
+            info = parse_instagram_embed_html(html, target)
+    except InstagramFastError as exc:
+        if exc.code == "instagram_rate_limited":
+            result["rate_limited"] = True
+            result["fatal"] = exc
+        elif exc.code in {"playlist_unsupported", "instagram_no_video"}:
+            result["definitive"] = exc
+        else:
+            result["soft"].append(exc)
+        return result
+    result["info"] = info
+    return result
 
 
 def _fetch_from_embed(
@@ -1487,16 +1902,16 @@ def _fetch_from_embed(
 ) -> dict[str, Any]:
     """Resolve a public Instagram video using layered public-only fallbacks.
 
-    1. Lightweight captioned embed page (fast when it works).
-    2. Regular public post page JSON (``video_versions``/``video_url``).
-    3. Anonymous logged-out web GraphQL public post query.
-    4. Alternate embed path (``/p/`` vs ``/reel/``).
-    5. Public oEmbed existence check before reporting an error.
+    1. Captioned embed (viewer metadata) and the regular public desktop page
+       (full multi-resolution DASH manifest) are fetched concurrently.
+    2. Anonymous logged-out web GraphQL public post query.
+    3. Alternate embed path (``/p/`` vs ``/reel/``).
+    4. Public oEmbed existence check before reporting an error.
 
     Removed/blocked verdicts from any single HTML shell are never trusted as
-    final on their own; only an explicit oEmbed 404 or GraphQL "no media"
-    response marks the post unavailable for the fast path (and yt-dlp still
-    gets a chance in the analyzer).
+    final on their own; only an explicit oEmbed 404 confirms removal. Private
+    share links (shortcode + 28 extra characters) fail fast with a clear
+    private/followers-only message.
     """
     kinds = target.embed_kinds
     primary_kind = kinds[0]
@@ -1506,121 +1921,151 @@ def _fetch_from_embed(
     definitive_error: InstagramFastError | None = None
     saw_removed_hint = False
 
-    def remember_soft(exc: InstagramFastError) -> None:
-        nonlocal soft_error, saw_removed_hint
-        if exc.code in {"instagram_unavailable", "instagram_blocked"}:
+    def absorb(result: dict[str, Any], *, prefer_definitive: bool = False) -> None:
+        nonlocal soft_error, definitive_error, saw_removed_hint
+        if result.get("removed_hint"):
             saw_removed_hint = True
-        if soft_error is None or (
-            exc.code == "instagram_blocked" and soft_error.code != "instagram_blocked"
-        ):
-            soft_error = exc
-
-    def try_html_stage(url: str, parser_kind: str, *, trust_definitive: bool):
-        nonlocal definitive_error, saw_removed_hint
-        try:
-            html, _final_url = _fetch_embed_html(url, timeout=timeout, proxy=proxy)
-        except urllib.error.HTTPError as exc:
-            body = _http_error_body(exc)
-            lower_body = body.lower()
-            if exc.code == 429 or any(
-                needle in lower_body for needle in _RATE_LIMIT_NEEDLES
-            ):
-                _raise("instagram_rate_limited")
-            if exc.code in {400, 404}:
+        for exc in result.get("soft") or []:
+            if exc.code in {"instagram_unavailable", "instagram_blocked"}:
                 saw_removed_hint = True
-                return None
-            remember_soft(
-                InstagramFastError(
-                    "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE
-                )
-            )
-            return None
-        except (TimeoutError, socket.timeout):
-            _raise("instagram_fetch_failed")
-        except urllib.error.URLError:
-            _raise("instagram_fetch_failed")
-        except InstagramFastError as exc:
-            if exc.code == "instagram_rate_limited":
-                raise
-            remember_soft(exc)
-            return None
-        except Exception:
-            remember_soft(
-                InstagramFastError(
-                    "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE
-                )
-            )
-            return None
+            if soft_error is None or (
+                exc.code == "instagram_blocked" and soft_error.code != "instagram_blocked"
+            ):
+                soft_error = exc
+        definitive = result.get("definitive")
+        if definitive is not None and (definitive_error is None or prefer_definitive):
+            definitive_error = definitive
 
+    embed_url = f"https://www.instagram.com/{primary_kind}/{target.code}/embed/captioned/"
+    page_url = f"https://www.instagram.com/{primary_kind}/{target.code}/"
+    # Both public HTML layers are fetched concurrently with a bounded timeout
+    # so a slow/gated one never drags the whole analysis to the socket limit.
+    html_timeout = min(float(timeout), 5.0)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        embed_future = pool.submit(
+            _run_html_stage,
+            embed_url,
+            target,
+            "embed",
+            timeout=html_timeout,
+            proxy=proxy,
+            public_page=False,
+        )
+        page_future = pool.submit(
+            _run_html_stage,
+            page_url,
+            target,
+            "page",
+            timeout=html_timeout,
+            proxy=proxy,
+            public_page=True,
+        )
+        embed_result = embed_future.result()
+        page_result = page_future.result()
+
+    absorb(embed_result)
+    absorb(page_result, prefer_definitive=True)
+    embed_info = embed_result.get("info")
+    page_info = page_result.get("info")
+
+    if embed_info is not None and page_info is not None:
+        return _merge_public_info(embed_info, page_info)
+    if page_info is not None:
+        return page_info
+    if embed_info is not None:
+        return _enrich_with_public_graphql(
+            embed_info,
+            target,
+            timeout=min(float(timeout), 5.0),
+            proxy=proxy,
+        )
+
+    if embed_result.get("rate_limited") or page_result.get("rate_limited"):
+        _raise("instagram_rate_limited")
+    if _is_private_share_code(target.code):
+        _raise("instagram_private", permanent=True)
+    if page_result.get("definitive") is not None:
+        raise page_result["definitive"]
+    fatal = embed_result.get("fatal") or page_result.get("fatal")
+    if fatal is not None:
+        raise fatal
+
+    # Anonymous logged-out GraphQL fallback and the alternate embed path
+    # (/p/ vs /reel/) run concurrently. Both are bounded so a removed or
+    # restricted post fails clearly much faster than a long serial chain.
+    fallback_timeout = min(float(timeout), 4.0)
+    graphql_media: dict[str, Any] | None = None
+    graphql_exc: InstagramFastError | None = None
+    alt_result: dict[str, Any] | None = None
+    with ThreadPoolExecutor(max_workers=2 if alternate_kind and alternate_kind != primary_kind else 1) as pool:
+        graphql_future = pool.submit(
+            _fetch_graphql_media,
+            target,
+            timeout=fallback_timeout,
+            proxy=proxy,
+        )
+        alt_future = None
+        if alternate_kind and alternate_kind != primary_kind:
+            alt_url = (
+                f"https://www.instagram.com/{alternate_kind}/{target.code}/"
+                "embed/captioned/"
+            )
+            alt_future = pool.submit(
+                _run_html_stage,
+                alt_url,
+                target,
+                "embed",
+                timeout=fallback_timeout,
+                proxy=proxy,
+                public_page=False,
+            )
         try:
-            if parser_kind == "page":
-                return parse_instagram_public_html(html, target)
-            return parse_instagram_embed_html(html, target)
+            graphql_media = graphql_future.result()
+        except InstagramFastError as exc:
+            graphql_exc = exc
+        except Exception:
+            graphql_exc = InstagramFastError(
+                "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE
+            )
+        if alt_future is not None:
+            alt_result = alt_future.result()
+
+    if graphql_exc is not None:
+        if graphql_exc.code == "instagram_rate_limited":
+            raise graphql_exc
+        if graphql_exc.code == "instagram_fetch_failed":
+            absorb({"soft": [graphql_exc]})
+        else:
+            raise graphql_exc
+
+    graphql_info: dict[str, Any] | None = None
+    if isinstance(graphql_media, dict):
+        try:
+            graphql_info = _parse_public_page_media(graphql_media, target)
         except InstagramFastError as exc:
             if exc.code == "instagram_rate_limited":
                 raise
             if exc.code in {"playlist_unsupported", "instagram_no_video"}:
-                if trust_definitive:
-                    raise
-                if definitive_error is None:
-                    definitive_error = exc
-                return None
-            remember_soft(exc)
-            return None
+                raise
+            absorb({"soft": [exc]})
 
-    # 1. Fast canonical captioned embed.
-    url = f"https://www.instagram.com/{primary_kind}/{target.code}/embed/captioned/"
-    info = try_html_stage(url, "embed", trust_definitive=False)
-    if info is not None:
-        return _enrich_with_public_graphql(
-            info, target, timeout=timeout, proxy=proxy
-        )
+    alt_info = alt_result.get("info") if alt_result is not None else None
+    if alt_info is not None and graphql_info is not None:
+        return _merge_public_info(alt_info, graphql_info)
+    if graphql_info is not None:
+        return graphql_info
+    if alt_info is not None:
+        return alt_info
+    if alt_result is not None:
+        if alt_result.get("rate_limited"):
+            _raise("instagram_rate_limited")
+        if alt_result.get("fatal") is not None:
+            raise alt_result["fatal"]
+        absorb(alt_result)
 
-    # 2. Canonical regular public post page JSON (authoritative when present).
-    url = f"https://www.instagram.com/{primary_kind}/{target.code}/"
-    info = try_html_stage(url, "page", trust_definitive=True)
-    if info is not None:
-        return _enrich_with_public_graphql(
-            info, target, timeout=timeout, proxy=proxy
-        )
-
-    # 3. Logged-out GraphQL fallback used by the public post page itself.
-    try:
-        graphql_media = _fetch_graphql_media(target, timeout=timeout, proxy=proxy)
-    except InstagramFastError as exc:
-        if exc.code == "instagram_rate_limited":
-            raise
-        if exc.code == "instagram_fetch_failed":
-            remember_soft(exc)
-            graphql_media = None
-        else:
-            raise
-    else:
-        if graphql_media is not None:
-            try:
-                return _parse_public_page_media(graphql_media, target)
-            except InstagramFastError as exc:
-                if exc.code == "instagram_rate_limited":
-                    raise
-                if exc.code in {"playlist_unsupported", "instagram_no_video"}:
-                    raise
-                remember_soft(exc)
-
-    # 4. Alternate embed kind (/p/ vs /reel/) if useful.
-    if alternate_kind and alternate_kind != primary_kind:
-        url = (
-            f"https://www.instagram.com/{alternate_kind}/{target.code}/"
-            "embed/captioned/"
-        )
-        info = try_html_stage(url, "embed", trust_definitive=False)
-        if info is not None:
-            return _enrich_with_public_graphql(
-                info, target, timeout=timeout, proxy=proxy
-            )
-
-    # 5. Public oEmbed existence check. A 200 here proves the post exists, so
+    # Public oEmbed existence check. A 200 here proves the post exists, so
     # never tell the user it was removed; a 400/404 is an explicit removal.
-    oembed_exists = _fetch_oembed_exists(target, timeout=timeout, proxy=proxy)
+    oembed_exists = _fetch_oembed_exists(target, timeout=fallback_timeout, proxy=proxy)
     if oembed_exists is True:
         if definitive_error is not None:
             raise definitive_error
@@ -1662,6 +2107,8 @@ def fetch_instagram_fast_info(
         )
         if target is None:
             _raise("instagram_fetch_failed")
+    if _is_private_share_code(target.code):
+        _raise("instagram_private", permanent=True)
     if use_cache:
         cached = _cache_get(target.code)
         if cached is not None:

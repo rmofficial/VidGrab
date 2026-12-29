@@ -428,10 +428,13 @@ class Analyzer:
                 # unavailable verdicts from the lightweight public HTML paths
                 # can be transient login/rate-limit shells, so always give
                 # yt-dlp a chance before surfacing them.
-                permanent_block = exc.permanent and exc.code in {
-                    "playlist_unsupported",
-                    "instagram_no_video",
-                }
+                permanent_block = exc.permanent and (
+                    exc.code in {
+                        "playlist_unsupported",
+                        "instagram_no_video",
+                    }
+                    or (exc.code == "instagram_private" and not cookies_configured)
+                )
                 if permanent_block:
                     logger.info(
                         "Instagram embed fast path rejected the link (%s): %s",

@@ -199,6 +199,7 @@ class RawFormat:
     note: str
     protocol: str = ""
     preview: bool = False
+    quality_hint: str = ""
 
     @property
     def direct_download(self) -> float:
@@ -360,6 +361,7 @@ def _normalize(
         if ext in SKIP_EXTS:
             continue
         note = str(fmt.get("format_note") or "").strip()
+        quality_hint = str(fmt.get("quality_hint") or "").strip()
         protocol = str(fmt.get("protocol") or "").lower()
         if "storyboard" in note.lower() or "mhtml" in protocol:
             continue
@@ -461,6 +463,7 @@ def _normalize(
                 note=note,
                 protocol=protocol,
                 preview=_is_preview_media_url(url),
+                quality_hint=quality_hint,
             )
         )
     return normalized
@@ -472,8 +475,31 @@ def _short_side(fmt: RawFormat) -> int | None:
     return fmt.height or fmt.width
 
 
+_QUALITY_HINT_RE = re.compile(r"^(\d{3,4})p(60)?$", re.IGNORECASE)
+
+
 def _quality_identity(fmt: RawFormat) -> tuple[int, int, str, str, str, str]:
     """Return (quality_px, label, tier_name, resolution_text, token, key_token)."""
+    hint = (fmt.quality_hint or "").strip()
+    hint_match = _QUALITY_HINT_RE.fullmatch(hint)
+    if hint_match:
+        # Some platforms (Instagram's DASH manifest) publish multiple
+        # bitrate/quality tiers at the same encoded pixel dimensions and
+        # distinguish them with an explicit quality label. Honour that label
+        # for display, sorting and deduplication.
+        hint_px = int(hint_match.group(1))
+        if 144 <= hint_px <= 4320:
+            label = f"{hint_px}p"
+            tier = resolution_tier(hint_px, fmt.height)[1]
+            if fmt.width and fmt.height:
+                resolution_text = f"{fmt.width} × {fmt.height}"
+            elif fmt.height:
+                resolution_text = f"{fmt.height}p"
+            elif fmt.width:
+                resolution_text = f"{fmt.width}px"
+            else:
+                resolution_text = f"{hint_px}p"
+            return hint_px, label, tier, resolution_text, "", f"hint:{hint_px}"
     short = _short_side(fmt)
     if not short:
         # No pixel dimensions from the extractor: fall back to the platform's
