@@ -67,7 +67,7 @@ VidGrab uses yt-dlp (1,700+ extractors covering 1,000+ sites). Featured platform
 
 In addition, VidGrab has dedicated fast paths for:
 
-- **Instagram public posts/reels** — reads Instagram's public embed pages (no login/cookies/private API) for a direct progressive MP4. Supports `/p/`, `/reel/`, `/reels/`, `/tv/`, `/username/reel/` and `/share/...` links (redirect/canonical resolution), tries captioned and plain embed paths, and falls back to public page Open Graph metadata; anonymous extractor failures are reported as Instagram fetch failures instead of a false “Login required”.
+- **Instagram public posts/reels** — reads Instagram's public embed pages (no login/cookies/private API) for a direct progressive MP4. Supports `/p/`, `/reel/`, `/reels/`, `/tv/`, `/username/reel/` and `/share/...` links (redirect/canonical resolution), tries captioned and plain embed paths, and falls back to the public page JSON payload (`video_versions` for direct MP4 URLs, dimensions, owner, caption and date) plus Open Graph metadata. Embed “removed”/“copyright-blocked” verdicts are treated as hints and verified against the public page, so public reels are not falsely rejected while real removed/photo/carousel posts still get precise errors; anonymous extractor failures are reported as Instagram fetch failures instead of a false “Login required”.
 - **PornHub public videos** — reads the page from the regional host you pasted (with fallback hosts) and resolves direct progressive MP4 URLs. **Public, non-premium videos only**; premium/paywalled hosts are never handled and no paywall or DRM is bypassed.
 - **Generic HTML5/direct-video pages** — yt-dlp's `HTML5MediaEmbed` results with unknown codec/dimension metadata (common on faphouse2.com and its mirrors/other HTML5 tube pages) are now recognized as playable muxed video instead of being dropped as “No downloadable formats”. Resolution is inferred from CDN file names such as `/1080.mp4`, and public preview/trailer streams are clearly labelled `Trailer`. Premium/paywalled full videos are not bypassed; only the publicly available stream is offered.
 
@@ -582,8 +582,8 @@ VidGrab 1.4.18 is published as two signed APKs. Pick the one matching your phone
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
 | File | `VidGrab-1.4.18-arm64-v8a.apk` | `VidGrab-1.4.18-armeabi-v7a.apk` |
-| Size | **60,742,530 bytes** (~57.9 MiB) | **54,080,495 bytes** (~51.6 MiB) |
-| SHA-256 | `52310a5d983ebddc1643527ed7edb95eb8a025965e23f1b2a6c8681ae9ce6fa1` | `924584c403aa1c1088c5f054231b8e84b988879191f6e981e3cf6fd70e77ccc0` |
+| Size | **60,746,719 bytes** (~57.9 MiB) | **54,084,576 bytes** (~51.6 MiB) |
+| SHA-256 | `4dda9f8417a0dd6ec0773401d490c4300e71d0526069e9e61917e48ec40a6136` | `f5b14e89981891322e10a3e34a068a76c26abd4b6dfe57dfd5e0fb181a46131d` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
 | Version | `1.4.18` (`versionCode 25`) | `1.4.18` (`versionCode 25`) |
@@ -597,10 +597,10 @@ Download the APKs from the [v1.4.18 GitHub Release](https://github.com/rmofficia
 
 ```bash
 sha256sum VidGrab-1.4.18-arm64-v8a.apk
-# Expected: 52310a5d983ebddc1643527ed7edb95eb8a025965e23f1b2a6c8681ae9ce6fa1
+# Expected: 4dda9f8417a0dd6ec0773401d490c4300e71d0526069e9e61917e48ec40a6136
 
 sha256sum VidGrab-1.4.18-armeabi-v7a.apk
-# Expected: 924584c403aa1c1088c5f054231b8e84b988879191f6e981e3cf6fd70e77ccc0
+# Expected: f5b14e89981891322e10a3e34a068a76c26abd4b6dfe57dfd5e0fb181a46131d
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -925,7 +925,7 @@ The software is provided "as is", without warranty of any kind, express or impli
 - **Instant download start & public Instagram fixes (latest build):**
   - Video jobs no longer block on bundled FFmpeg extraction before downloading; the transfer starts immediately with stage `Starting download…` and FFmpeg is awaited only at the postprocessor hook (MP3/merge) or conversion fallback.
   - Already-universal H.264/AAC faststart MP4s are recognized by a pure-Python MP4 inspector (`sniff_universal_mp4`) and copied into place without spawning ffprobe/FFmpeg.
-  - Public Instagram URLs no longer show “Login required”: ambiguous anonymous extractor messages map to Instagram-specific fetch/rate-limit errors, the duplicated cookie sentence is removed, and extraction now supports `/share/...` redirects/canonical resolution, alternate `/embed/` paths and public page metadata fallback.
+  - Public Instagram URLs no longer show “Login required” or false “post unavailable/blocked” errors: ambiguous anonymous extractor messages map to Instagram-specific fetch/rate-limit errors, the duplicated cookie sentence is removed, extraction supports `/share/...` redirects/canonical resolution and alternate `/embed/` paths, and embed removed/copyright-blocked verdicts are cross-checked against the regular public page's JSON `video_versions` payload (owner, caption, dimensions, direct MP4) before giving up.
   - Foreground notification now shows **Downloading** (`Downloading · X%` / `Starting download…`) instead of “Server is preparing”, with faster polling and notification refresh.
   - Added regression tests for all of the above.
 - **Super-fast conversion update:**
@@ -941,7 +941,7 @@ The software is provided "as is", without warranty of any kind, express or impli
 - Added live conversion progress fields (`conversion_percent`, `conversion_speed`); accepted `yuvj420p` H.264 as compatible so it is remuxed bit-for-bit; per-stream copying for compatible audio/video.
 - Fixed generic HTML5/direct-video pages (e.g., faphouse2.com and mirrors) showing “No downloadable formats”; public trailers are labelled `Trailer`; premium/paywalled content is never bypassed.
 - Added regression tests for ultrafast/CRF tuning, `-ndk_codec 1`, resolution-aware hardware fallback, FFmpeg wrapper-lib pruning, fast H.264 default and VP9-over-AV1 selection, plus all prior v1.4.18 coverage.
-- Tests: **246 passed**.
+- Tests: **251 passed**.
 
 ### v1.4.17 — `versionCode 24`
 - Fixed active format-tab text being invisible in the light theme: the light-theme white background override now applies only to inactive tabs/quick picks, while active ones keep the accent gradient and white text.
