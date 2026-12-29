@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.18** is the current release. This build is focused on making conversion **truly fast**: for 1440p/4K/8K sources with a 1080p+ H.264 + AAC stream available, the Recommended option is now that ready-to-play stream (download/remux only, no video conversion — higher resolutions remain selectable); software fallback uses x264 **`ultrafast`** (CRF 23, ~2× faster than `superfast`); Android hardware encoding now actually works via **`h264_mediacodec -ndk_codec 1`** after pruning bundled wrapper libraries that shadowed system `libmediandk`/`libandroid`; hardware failures are cached per resolution so a 4K failure no longer disables 1440p/1080p acceleration; and VP9 sources are preferred over AV1 at equal quality for faster decoding. It also keeps all earlier v1.4.18 fixes: bundled **QuickJS-ng 0.19.0** for YouTube public-video fetching with `visionos` fallback, PornHub HLS fix, HTML5/direct-video support, live conversion progress, 16-connection parallel downloads with missing-size Range probing, 4–16 device save segments, smoother conversion UI (FFmpeg `nice` 10, throttled polling/DOM/localStorage, transform shimmer), and separate **64-bit (`arm64-v8a`)** / **32-bit (`armeabi-v7a`)** APKs for older phones such as Realme C11. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
+> **Version 1.4.18** is the current release. This build is focused on making conversion **truly fast**: for 1440p/4K/8K sources with a 1080p+ H.264 + AAC stream available, the Recommended option is now that ready-to-play stream (download/remux only, no video conversion — higher resolutions remain selectable); software fallback uses x264 **`ultrafast`** (CRF 23, ~2× faster than `superfast`); Android hardware encoding now actually works via **`h264_mediacodec -ndk_codec 1`** after pruning bundled wrapper libraries that shadowed system `libmediandk`/`libandroid`; hardware failures are cached per resolution so a 4K failure no longer disables 1440p/1080p acceleration; and VP9 sources are preferred over AV1 at equal quality for faster decoding. It also keeps all earlier v1.4.18 fixes: bundled **QuickJS-ng 0.19.0** for YouTube public-video fetching with `visionos` fallback, PornHub HLS fix, HTML5/direct-video support, live conversion progress, 16-connection parallel downloads with missing-size Range probing, 4–16 device save segments, smoother conversion UI (FFmpeg `nice` 10, throttled polling/DOM/localStorage, transform shimmer), and separate **64-bit (`arm64-v8a`)** / **32-bit (`armeabi-v7a`)** APKs for older phones such as Realme C11. Latest v1.4.18 fixes: downloads now start immediately instead of waiting for bundled FFmpeg extraction (FFmpeg is awaited only at the postprocessor/finalization step that needs it), already-compatible H.264/AAC faststart MP4s skip ffprobe/FFmpeg entirely via a pure-Python MP4 inspector, public Instagram URLs no longer show a false “Login required” error and support `/share/...` redirects plus alternate embed/public-page fallbacks, the foreground notification says **Downloading** instead of “Server is preparing”, and backend polling/notification updates are faster. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
 
 ---
 
@@ -67,7 +67,7 @@ VidGrab uses yt-dlp (1,700+ extractors covering 1,000+ sites). Featured platform
 
 In addition, VidGrab has dedicated fast paths for:
 
-- **Instagram public posts/reels** — reads Instagram's public embed page (no login/cookies/private API) for a direct progressive MP4. Supports `/p/`, `/reel/`, `/reels/`, `/tv/`, `/share/reel/` and `/username/reel/` links.
+- **Instagram public posts/reels** — reads Instagram's public embed pages (no login/cookies/private API) for a direct progressive MP4. Supports `/p/`, `/reel/`, `/reels/`, `/tv/`, `/username/reel/` and `/share/...` links (redirect/canonical resolution), tries captioned and plain embed paths, and falls back to public page Open Graph metadata; anonymous extractor failures are reported as Instagram fetch failures instead of a false “Login required”.
 - **PornHub public videos** — reads the page from the regional host you pasted (with fallback hosts) and resolves direct progressive MP4 URLs. **Public, non-premium videos only**; premium/paywalled hosts are never handled and no paywall or DRM is bypassed.
 - **Generic HTML5/direct-video pages** — yt-dlp's `HTML5MediaEmbed` results with unknown codec/dimension metadata (common on faphouse2.com and its mirrors/other HTML5 tube pages) are now recognized as playable muxed video instead of being dropped as “No downloadable formats”. Resolution is inferred from CDN file names such as `/1080.mp4`, and public preview/trailer streams are clearly labelled `Trailer`. Premium/paywalled full videos are not bypassed; only the publicly available stream is offered.
 
@@ -100,6 +100,8 @@ Every video download is delivered as an MP4 playable on phones, desktop players,
 - `moov` atom at the front (`-movflags +faststart`).
 
 Compatible streams are stream-copied (remuxed) without re-encoding. Full-range `yuvj420p` H.264 is accepted as compatible and remuxed bit-for-bit instead of being re-encoded. If only one stream is incompatible, only that stream is re-encoded (`backend/app/tvcompat.py`): a VP9/AV1 video can be converted to H.264 while its already-compatible AAC-LC stereo audio is copied untouched. Conversion targets H.264 Main profile with preset **`ultrafast`** and CRF **23** for all software transcodes (below and above 1440p); the pixel-dimension scale filter is only added for odd or unknown dimensions. On Android, up-to-4K video transcodes first try the device's **hardware H.264 encoder (`h264_mediacodec -ndk_codec 1`)** with a resolution-based bitrate ladder (16 Mbps for 4K, 10 Mbps for 1440p, 6 Mbps for 1080p, etc.) and a 2× buffer. The embedded launcher skips/prunes bundled Termux wrapper libraries (`libmediandk.so`, `libandroid.so`, `libOpenSLES.so`, and unversioned `libz`/`liblzma`/`libpng`/`libxml2` aliases) so FFmpeg uses Android's real system libraries; existing extracted payloads are pruned in place without re-extracting. If the device encoder is unavailable or fails, the same job automatically falls back to software `libx264` and the failure is remembered **per resolution** (a 4K failure no longer blocks 1440p/1080p hardware attempts). 8K sources stay on `libx264` because phone MediaCodec encoders rarely support 8K. FFmpeg runs at lower CPU priority (`nice` 10) so the WebView UI stays responsive, and `-progress pipe:1` is parsed live so the job snapshot reports `conversion_percent`, `conversion_speed` and a stage with the percentage; the Downloads card and notification show conversion progress instead of a static 99%.
+
+**Instant download start and FFmpeg fast path:** yt-dlp starts downloading immediately (`Starting download…`) while the bundled FFmpeg payload finishes extracting in the background. FFmpeg is awaited lazily at the postprocessor hook (MP3 extraction/merge) or conversion fallback only. A pure-Python MP4 inspector (`sniff_universal_mp4`) verifies faststart H.264 8-bit 4:2:0 + AAC-LC (mono/stereo/silent) files and copies them into place without spawning ffprobe/FFmpeg at all.
 
 Format selection (`backend/app/formats.py`) is also speed-aware: when the best available source is above 1080p and a 1080p+ H.264 + AAC option exists, that compatible stream is preselected as **Recommended** because it needs no slow video transcode (the 4K/8K option remains **Best Quality** and selectable). On equal resolution/fps, codec preference is H.264 > VP9 > HEVC > AV1 so 4K/2K transcodes use faster-decoding VP9 over AV1 when both exist.
 
@@ -580,8 +582,8 @@ VidGrab 1.4.18 is published as two signed APKs. Pick the one matching your phone
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
 | File | `VidGrab-1.4.18-arm64-v8a.apk` | `VidGrab-1.4.18-armeabi-v7a.apk` |
-| Size | **60,730,770 bytes** (~57.9 MiB) | **54,068,523 bytes** (~51.6 MiB) |
-| SHA-256 | `cb9d6a0a58c0a84cfce39bcce39cd9addbd4237acf5709376a317de1567e3e7d` | `cc7b128eae9ff990fadca210f7c5a7b4e07691784dcb485e1d99f445c95a92f5` |
+| Size | **60,742,530 bytes** (~57.9 MiB) | **54,080,495 bytes** (~51.6 MiB) |
+| SHA-256 | `52310a5d983ebddc1643527ed7edb95eb8a025965e23f1b2a6c8681ae9ce6fa1` | `924584c403aa1c1088c5f054231b8e84b988879191f6e981e3cf6fd70e77ccc0` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
 | Version | `1.4.18` (`versionCode 25`) | `1.4.18` (`versionCode 25`) |
@@ -595,10 +597,10 @@ Download the APKs from the [v1.4.18 GitHub Release](https://github.com/rmofficia
 
 ```bash
 sha256sum VidGrab-1.4.18-arm64-v8a.apk
-# Expected: cb9d6a0a58c0a84cfce39bcce39cd9addbd4237acf5709376a317de1567e3e7d
+# Expected: 52310a5d983ebddc1643527ed7edb95eb8a025965e23f1b2a6c8681ae9ce6fa1
 
 sha256sum VidGrab-1.4.18-armeabi-v7a.apk
-# Expected: cc7b128eae9ff990fadca210f7c5a7b4e07691784dcb485e1d99f445c95a92f5
+# Expected: 924584c403aa1c1088c5f054231b8e84b988879191f6e981e3cf6fd70e77ccc0
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -920,6 +922,12 @@ The software is provided "as is", without warranty of any kind, express or impli
 ## 16. Release History
 
 ### v1.4.18 — `versionCode 25`
+- **Instant download start & public Instagram fixes (latest build):**
+  - Video jobs no longer block on bundled FFmpeg extraction before downloading; the transfer starts immediately with stage `Starting download…` and FFmpeg is awaited only at the postprocessor hook (MP3/merge) or conversion fallback.
+  - Already-universal H.264/AAC faststart MP4s are recognized by a pure-Python MP4 inspector (`sniff_universal_mp4`) and copied into place without spawning ffprobe/FFmpeg.
+  - Public Instagram URLs no longer show “Login required”: ambiguous anonymous extractor messages map to Instagram-specific fetch/rate-limit errors, the duplicated cookie sentence is removed, and extraction now supports `/share/...` redirects/canonical resolution, alternate `/embed/` paths and public page metadata fallback.
+  - Foreground notification now shows **Downloading** (`Downloading · X%` / `Starting download…`) instead of “Server is preparing”, with faster polling and notification refresh.
+  - Added regression tests for all of the above.
 - **Super-fast conversion update:**
   - **Instant default for high-res videos:** when the source's best option is above 1080p and a 1080p+ H.264 + AAC option exists, that ready-to-play stream is preselected as Recommended — download/remux only, no slow video transcode. The 4K/8K/VP9/AV1 options stay selectable and Best Quality is still marked.
   - **Software conversion ~2× faster:** all libx264 software transcodes now use **`ultrafast`** with CRF **23** (including 4K/8K fallbacks); output remains universal H.264 Main / yuv420p / AAC MP4.
@@ -933,7 +941,7 @@ The software is provided "as is", without warranty of any kind, express or impli
 - Added live conversion progress fields (`conversion_percent`, `conversion_speed`); accepted `yuvj420p` H.264 as compatible so it is remuxed bit-for-bit; per-stream copying for compatible audio/video.
 - Fixed generic HTML5/direct-video pages (e.g., faphouse2.com and mirrors) showing “No downloadable formats”; public trailers are labelled `Trailer`; premium/paywalled content is never bypassed.
 - Added regression tests for ultrafast/CRF tuning, `-ndk_codec 1`, resolution-aware hardware fallback, FFmpeg wrapper-lib pruning, fast H.264 default and VP9-over-AV1 selection, plus all prior v1.4.18 coverage.
-- Tests: **240 passed**.
+- Tests: **246 passed**.
 
 ### v1.4.17 — `versionCode 24`
 - Fixed active format-tab text being invisible in the light theme: the light-theme white background override now applies only to inactive tabs/quick picks, while active ones keep the accent gradient and white text.
