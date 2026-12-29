@@ -94,6 +94,10 @@ def friendly_ytdlp_error(
         "please wait a few minutes",
         "require_login",
         "checkpoint_required",
+        "rate-limit for accessing",
+        "exceeded the rate-limit",
+        "too many requests",
+        "http error 429",
     ):
         return ("instagram_rate_limited", INSTAGRAM_RATE_LIMITED_MESSAGE)
     if has("instagram") and has(
@@ -128,8 +132,18 @@ def friendly_ytdlp_error(
         "login_required",
         "please log in",
         "please sign in",
+        "redirected to the login",
+        "login page",
+        "registered users",
+        "only available for registered",
+        "follow this account",
+        "restricted video",
+        "not granting access",
         "private video",
+        "private post",
+        "private account",
         "is private",
+        "content is only available",
     ):
         return ("instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE)
 

@@ -23,6 +23,8 @@ from . import youtube
 from .analyzer import AnalysisRecord
 from .config import Settings
 from .errors import (
+    INSTAGRAM_FETCH_FAILED_MESSAGE,
+    INSTAGRAM_RATE_LIMITED_MESSAGE,
     AppError,
     describe_exception_for_log,
     friendly_ytdlp_error,
@@ -902,12 +904,12 @@ class JobManager:
 
     @staticmethod
     def _uses_instagram_fast_path(job: Job) -> bool:
-        """True when this job option was produced from the Instagram embed info."""
+        """True when this job option was produced from the Instagram fast info."""
         selector = (job.option.format_selector or "").strip()
-        if selector == instagram_fast.INSTAGRAM_FAST_FORMAT_ID:
+        if instagram_fast.is_instagram_fast_format_selector(selector):
             return True
-        # With a single progressive MP4, build_format_catalog emits an MP3 option
-        # using this selector; the fast-path info supports it via FFmpegExtractAudio.
+        # Progressive-only Instagram info emits an MP3 option with this generic
+        # selector; the fast-path info supports it via FFmpegExtractAudio.
         return (
             job.option.kind == "audio"
             and job.option.output_ext.lower() == "mp3"
@@ -985,16 +987,18 @@ class JobManager:
                     describe_exception_for_log(exc),
                 )
 
+        instagram_selector = (job.option.format_selector or "").strip()
         if (
             fast_info is None
-            and (job.option.format_selector or "").strip()
-            == instagram_fast.INSTAGRAM_FAST_FORMAT_ID
+            and instagram_fast.is_instagram_fast_format_selector(instagram_selector)
         ):
-            # The embed selector only exists in fast-path info. If the embed
-            # was unreachable at job time, let the normal extractor choose
-            # its best equivalent stream instead of failing with "requested
-            # format is not available".
-            ydl_options["format"] = "best"
+            # Synthetic Instagram selectors only exist in fast-path info. If
+            # the public info was unreachable at job time, let the normal
+            # extractor choose its best equivalent stream instead of failing
+            # with "requested format is not available".
+            ydl_options["format"] = (
+                "bestaudio/best" if job.option.kind == "audio" else "best"
+            )
 
         # PornHub signed media URLs are short-lived, so always resolve a fresh
         # fast-info at job/retry time instead of reusing the analysis copy.
@@ -1246,6 +1250,16 @@ class JobManager:
                         ),
                         during_download=True,
                     )
+                    if instagram_fast.is_instagram_url(job.url) and code in {
+                        "login_required",
+                        "bot_check",
+                    }:
+                        if code == "bot_check":
+                            code = "instagram_rate_limited"
+                            message = INSTAGRAM_RATE_LIMITED_MESSAGE
+                        else:
+                            code = "instagram_fetch_failed"
+                            message = INSTAGRAM_FETCH_FAILED_MESSAGE
                     transient = is_transient_download_error(exc, code)
                 now = time.monotonic()
                 if job.downloaded_bytes > bytes_before or job.progress > progress_before + 0.05:

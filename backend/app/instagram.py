@@ -21,6 +21,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
@@ -40,6 +41,10 @@ from .errors import (
 # recognises this id so downloads reuse the same direct media URL instead of
 # asking yt-dlp to extract Instagram again (which may be gated or slow).
 INSTAGRAM_FAST_FORMAT_ID = "vidgrab_ig"
+# Extra DASH video/audio formats from the public post's MPD manifest. They let
+# the user pick lower qualities (the progressive video_versions URL is only
+# the highest muxed MP4) while JobManager still reuses the cached public info.
+INSTAGRAM_DASH_FORMAT_PREFIX = "vidgrab_ig_dash_"
 
 EMBED_USER_AGENT = "Mozilla/5.0"
 INSTAGRAM_REFERER = "https://www.instagram.com/"
@@ -194,6 +199,28 @@ def is_instagram_url(url: str) -> bool:
     return parse_instagram_url(url) is not None or _is_instagram_share_url(url)
 
 
+def is_instagram_fast_format_selector(selector: str) -> bool:
+    """True when a yt-dlp selector only references our synthetic IG formats.
+
+    Instagram's fast-path info supplies the progressive ``vidgrab_ig`` format,
+    alternate progressive variants and DASH video/audio streams. The catalog
+    combines those into selectors such as
+    ``vidgrab_ig_dash_<video>+vidgrab_ig_dash_<audio>``. Every part must belong
+    to this synthetic namespace so a job can safely reuse the cached public
+    info (or fall back to a generic selector if it is unavailable).
+    """
+    if not isinstance(selector, str):
+        return False
+    parts = [part.strip() for part in selector.split("+")]
+    if not parts or any(not part for part in parts):
+        return False
+    prefix = INSTAGRAM_FAST_FORMAT_ID + "_"
+    return all(
+        part == INSTAGRAM_FAST_FORMAT_ID or part.startswith(prefix)
+        for part in parts
+    )
+
+
 def _raise(code: str, *, permanent: bool = False) -> InstagramFastError:
     messages = {
         "instagram_unavailable": INSTAGRAM_UNAVAILABLE_MESSAGE,
@@ -297,6 +324,204 @@ def _safe_http_url(value: Any) -> str | None:
     return candidate
 
 
+def _parse_frame_rate(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        if "/" in raw:
+            numerator, denominator = raw.split("/", 1)
+            numerator_f = float(numerator)
+            denominator_f = float(denominator)
+            if denominator_f <= 0:
+                return None
+            fps = numerator_f / denominator_f
+        else:
+            fps = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if fps != fps or fps <= 0 or fps > 240:
+        return None
+    return round(fps, 3)
+
+
+def _local_xml_name(tag: Any) -> str:
+    return str(tag).rsplit("}", 1)[-1]
+
+
+def _dash_manifest_formats(
+    manifest: Any,
+    *,
+    primary_width: int | None,
+    primary_height: int | None,
+) -> list[dict[str, Any]]:
+    """Parse Instagram's public MPD manifest into yt-dlp format entries.
+
+    Video representations are video-only (H.264) and the manifest also carries
+    the matching AAC audio representation; ``build_format_catalog`` pairs them
+    into selectable merged MP4 options. The highest video resolution is usually
+    already covered by the muxed progressive ``video_url``, so skip an identical
+    DASH resolution to keep the fast direct-download option.
+    """
+    if not isinstance(manifest, str) or not manifest.strip():
+        return []
+    if len(manifest) > _MAX_JSON_BYTES:
+        return []
+    upper = manifest.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        return []
+    try:
+        root = ET.fromstring(manifest)
+    except ET.ParseError:
+        return []
+
+    formats: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    used_ids: set[str] = set()
+    for adaptation in root.iter():
+        if _local_xml_name(adaptation.tag) != "AdaptationSet":
+            continue
+        content_type = (adaptation.attrib.get("contentType") or "").strip().lower()
+        for rep in list(adaptation):
+            if _local_xml_name(rep.tag) != "Representation":
+                continue
+            mime = (rep.attrib.get("mimeType") or "").strip().lower()
+            kind = content_type
+            if kind not in {"video", "audio"}:
+                if "video" in mime:
+                    kind = "video"
+                elif "audio" in mime:
+                    kind = "audio"
+                else:
+                    continue
+            base_el = next(
+                (child for child in list(rep) if _local_xml_name(child.tag) == "BaseURL"),
+                None,
+            )
+            raw_url = (base_el.text or "").strip() if base_el is not None else ""
+            url = _safe_http_url(raw_url)
+            if not url or url in seen_urls:
+                continue
+            codecs = (
+                rep.attrib.get("codecs")
+                or adaptation.attrib.get("codecs")
+                or ""
+            ).strip()
+            bandwidth = _positive_int(rep.attrib.get("bandwidth"))
+            size_bytes = _positive_int(rep.attrib.get("FBContentLength")) or _positive_int(
+                rep.attrib.get("contentLength")
+            )
+            scheme = urlsplit(url).scheme.lower() or "https"
+            base_id = re.sub(r"[^A-Za-z0-9_-]", "", rep.attrib.get("id") or "")[:48]
+            if not base_id:
+                base_id = f"rep{len(formats) + 1}"
+            format_id = INSTAGRAM_DASH_FORMAT_PREFIX + base_id
+            suffix = 2
+            while format_id in used_ids:
+                format_id = f"{INSTAGRAM_DASH_FORMAT_PREFIX}{base_id}_{suffix}"
+                suffix += 1
+
+            entry: dict[str, Any]
+            if kind == "video":
+                width = _positive_int(rep.attrib.get("width"))
+                height = _positive_int(rep.attrib.get("height"))
+                if not width or not height:
+                    continue
+                if (
+                    primary_width
+                    and primary_height
+                    and width == primary_width
+                    and height == primary_height
+                ):
+                    continue
+                entry = {
+                    "format_id": format_id,
+                    "url": url,
+                    "ext": "mp4",
+                    "protocol": scheme,
+                    "width": width,
+                    "height": height,
+                    "vcodec": codecs or "avc1",
+                    "acodec": "none",
+                    "http_headers": dict(DOWNLOAD_HEADERS),
+                }
+                fps = _parse_frame_rate(rep.attrib.get("frameRate"))
+                if fps:
+                    entry["fps"] = fps
+                if bandwidth:
+                    entry["tbr"] = round(bandwidth / 1000.0, 3)
+            else:
+                if "mp4" in mime or codecs.lower().startswith("mp4a"):
+                    ext = "m4a"
+                elif "webm" in mime:
+                    ext = "webm"
+                else:
+                    ext = "m4a"
+                entry = {
+                    "format_id": format_id,
+                    "url": url,
+                    "ext": ext,
+                    "protocol": scheme,
+                    "vcodec": "none",
+                    "acodec": codecs or "mp4a.40.2",
+                    "http_headers": dict(DOWNLOAD_HEADERS),
+                }
+                if bandwidth:
+                    entry["abr"] = round(bandwidth / 1000.0, 3)
+            if size_bytes:
+                entry["filesize"] = size_bytes
+            seen_urls.add(url)
+            used_ids.add(format_id)
+            formats.append(entry)
+    return formats
+
+
+def _alternate_progressive_formats(
+    media: dict[str, Any],
+    *,
+    primary_url: str,
+    primary_width: int | None,
+    primary_height: int | None,
+) -> list[dict[str, Any]]:
+    versions = media.get("video_versions")
+    if isinstance(versions, dict):
+        versions = list(versions.values())
+    if not isinstance(versions, list):
+        return []
+    formats: list[dict[str, Any]] = []
+    seen_urls = {primary_url}
+    for item in versions:
+        if not isinstance(item, dict):
+            continue
+        url = _safe_http_url(item.get("url"))
+        width = _positive_int(item.get("width")) or _positive_int(item.get("original_width"))
+        height = _positive_int(item.get("height")) or _positive_int(item.get("original_height"))
+        if not url or not width or not height or url in seen_urls:
+            continue
+        if width == primary_width and height == primary_height:
+            continue
+        seen_urls.add(url)
+        ext = str(item.get("ext") or "mp4").strip().lstrip(".").lower() or "mp4"
+        entry: dict[str, Any] = {
+            "format_id": f"{INSTAGRAM_FAST_FORMAT_ID}_p{len(formats) + 1}_{width}x{height}",
+            "url": url,
+            "ext": ext,
+            "protocol": urlsplit(url).scheme.lower() or "https",
+            "width": width,
+            "height": height,
+            "http_headers": dict(DOWNLOAD_HEADERS),
+        }
+        size_bytes = _positive_int(item.get("filesize")) or _positive_int(
+            item.get("content_length")
+        )
+        if size_bytes:
+            entry["filesize"] = size_bytes
+        formats.append(entry)
+    return formats
+
+
 def _build_info(target: InstagramTarget, media: dict[str, Any]) -> dict[str, Any]:
     video_url = _safe_http_url(media.get("video_url"))
     if not video_url:
@@ -353,6 +578,23 @@ def _build_info(target: InstagramTarget, media: dict[str, Any]) -> dict[str, Any
     if height:
         format_entry["height"] = height
 
+    format_entries = [format_entry]
+    format_entries.extend(
+        _alternate_progressive_formats(
+            media,
+            primary_url=video_url,
+            primary_width=width,
+            primary_height=height,
+        )
+    )
+    format_entries.extend(
+        _dash_manifest_formats(
+            media.get("video_dash_manifest"),
+            primary_width=width,
+            primary_height=height,
+        )
+    )
+
     info: dict[str, Any] = {
         "_type": "video",
         "id": target.code,
@@ -368,7 +610,7 @@ def _build_info(target: InstagramTarget, media: dict[str, Any]) -> dict[str, Any
         "extractor": "Instagram",
         "extractor_key": "Instagram",
         "http_headers": dict(DOWNLOAD_HEADERS),
-        "formats": [format_entry],
+        "formats": format_entries,
     }
     # Only include optional date metadata when present; yt-dlp parses
     # upload_date as YYYYMMDD and rejects an empty string during download.
@@ -1163,6 +1405,80 @@ def _fetch_oembed_exists(
         return None
 
 
+def _video_qualities_in_info(info: dict[str, Any]) -> set[tuple[int, int]]:
+    qualities: set[tuple[int, int]] = set()
+    formats = info.get("formats")
+    if not isinstance(formats, list):
+        return qualities
+    for fmt in formats:
+        if not isinstance(fmt, dict):
+            continue
+        if str(fmt.get("vcodec") or "").strip().lower() == "none":
+            continue
+        width = _positive_int(fmt.get("width"))
+        height = _positive_int(fmt.get("height"))
+        if width and height:
+            qualities.add((width, height))
+    return qualities
+
+
+def _enrich_with_public_graphql(
+    info: dict[str, Any],
+    target: InstagramTarget,
+    *,
+    timeout: float,
+    proxy: str | None,
+) -> dict[str, Any]:
+    """Add the public DASH quality ladder when the embed only has one MP4.
+
+    The embed page exposes a single muxed ``video_url``. Instagram's public post
+    query (the same anonymous GraphQL request used by the regular web page)
+    also carries ``video_dash_manifest`` with lower video qualities and audio,
+    which restores the selectable quality options users expect. Enrichment is
+    best-effort: any failure keeps the fast embed result untouched.
+    """
+    if len(_video_qualities_in_info(info)) > 1:
+        return info
+    try:
+        media = _fetch_graphql_media(target, timeout=timeout, proxy=proxy)
+        if not isinstance(media, dict):
+            return info
+        enriched = _parse_public_page_media(media, target)
+    except InstagramFastError:
+        return info
+    except Exception:
+        return info
+    if not isinstance(enriched, dict):
+        return info
+    formats = enriched.get("formats")
+    if not isinstance(formats, list) or not formats:
+        return info
+
+    merged = copy.deepcopy(enriched)
+    # Keep the embed's user-facing metadata (it has the precise duration and
+    # caption rendered for anonymous viewers) and only borrow the richer
+    # public query formats plus its more accurate original dimensions.
+    for key in (
+        "title",
+        "description",
+        "duration",
+        "uploader",
+        "channel",
+        "uploader_id",
+        "thumbnail",
+        "view_count",
+        "upload_date",
+    ):
+        value = info.get(key)
+        if value not in (None, "", [], {}):
+            merged[key] = copy.deepcopy(value)
+    merged["id"] = info.get("id") or merged.get("id")
+    merged["webpage_url"] = info.get("webpage_url") or merged.get("webpage_url")
+    merged["original_url"] = info.get("original_url") or merged.get("original_url")
+    merged["formats"] = formats
+    return merged
+
+
 def _fetch_from_embed(
     target: InstagramTarget,
     *,
@@ -1189,7 +1505,6 @@ def _fetch_from_embed(
     soft_error: InstagramFastError | None = None
     definitive_error: InstagramFastError | None = None
     saw_removed_hint = False
-    graphql_absent = False
 
     def remember_soft(exc: InstagramFastError) -> None:
         nonlocal soft_error, saw_removed_hint
@@ -1257,13 +1572,17 @@ def _fetch_from_embed(
     url = f"https://www.instagram.com/{primary_kind}/{target.code}/embed/captioned/"
     info = try_html_stage(url, "embed", trust_definitive=False)
     if info is not None:
-        return info
+        return _enrich_with_public_graphql(
+            info, target, timeout=timeout, proxy=proxy
+        )
 
     # 2. Canonical regular public post page JSON (authoritative when present).
     url = f"https://www.instagram.com/{primary_kind}/{target.code}/"
     info = try_html_stage(url, "page", trust_definitive=True)
     if info is not None:
-        return info
+        return _enrich_with_public_graphql(
+            info, target, timeout=timeout, proxy=proxy
+        )
 
     # 3. Logged-out GraphQL fallback used by the public post page itself.
     try:
@@ -1277,9 +1596,7 @@ def _fetch_from_embed(
         else:
             raise
     else:
-        if graphql_media is None:
-            graphql_absent = True
-        else:
+        if graphql_media is not None:
             try:
                 return _parse_public_page_media(graphql_media, target)
             except InstagramFastError as exc:
@@ -1297,7 +1614,9 @@ def _fetch_from_embed(
         )
         info = try_html_stage(url, "embed", trust_definitive=False)
         if info is not None:
-            return info
+            return _enrich_with_public_graphql(
+                info, target, timeout=timeout, proxy=proxy
+            )
 
     # 5. Public oEmbed existence check. A 200 here proves the post exists, so
     # never tell the user it was removed; a 400/404 is an explicit removal.
@@ -1310,15 +1629,14 @@ def _fetch_from_embed(
         )
     if oembed_exists is False:
         _raise("instagram_unavailable")
-    if graphql_absent:
-        _raise("instagram_unavailable")
     if definitive_error is not None:
         raise definitive_error
     if soft_error is not None and soft_error.code == "instagram_rate_limited":
         raise soft_error
-    # Inconclusive HTML shells (embedded "removed"/"blocked" text or a login
-    # page) must stay transient: never turn them into a false permanent
-    # "post unavailable" error. The analyzer lets yt-dlp try next.
+    # A missing GraphQL media object, login-gated HTML shell or removed/blocked
+    # boilerplate is not enough to claim a public post was deleted. Only an
+    # explicit public oEmbed 400/404 confirms removal; everything else stays
+    # transient so the analyzer can let yt-dlp try next.
     _raise("instagram_fetch_failed")
 
 
@@ -1356,12 +1674,14 @@ def fetch_instagram_fast_info(
 
 __all__ = [
     "EMBED_USER_AGENT",
+    "INSTAGRAM_DASH_FORMAT_PREFIX",
     "INSTAGRAM_FAST_FORMAT_ID",
     "INSTAGRAM_REFERER",
     "InstagramFastError",
     "InstagramTarget",
     "clear_instagram_cache",
     "fetch_instagram_fast_info",
+    "is_instagram_fast_format_selector",
     "is_instagram_url",
     "parse_instagram_embed_html",
     "parse_instagram_public_html",

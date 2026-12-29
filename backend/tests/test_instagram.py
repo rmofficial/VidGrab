@@ -18,8 +18,10 @@ from app.errors import (
 )
 from app.formats import build_format_catalog
 from app.instagram import (
+    INSTAGRAM_DASH_FORMAT_PREFIX,
     INSTAGRAM_FAST_FORMAT_ID,
     InstagramFastError,
+    is_instagram_fast_format_selector,
     parse_instagram_embed_html,
     parse_instagram_url,
 )
@@ -793,3 +795,217 @@ def test_friendly_errors_for_instagram_extractor_messages():
     code, message = friendly_ytdlp_error(Exception("ERROR: Private video. Sign in if you've been granted access"))
     assert code == "login_required"
     assert message.count("Public videos work without cookies") == 1
+
+
+_DASH_MANIFEST = """<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">
+  <Period>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <Representation id="v720" bandwidth="2000000" codecs="avc1.64001f"
+        width="720" height="1280" frameRate="30" FBContentLength="500000">
+        <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v720.mp4?oe=1&amp;x=2</BaseURL>
+      </Representation>
+      <Representation id="v360" bandwidth="400000" codecs="avc1.4d001e"
+        width="360" height="640" frameRate="30/1" FBContentLength="120000">
+        <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/v360.mp4?oe=3</BaseURL>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.5">
+      <Representation id="a1" bandwidth="64000" codecs="mp4a.40.5" FBContentLength="40000">
+        <BaseURL>https://instagram.fccu9-3.fna.fbcdn.net/dash/a1.m4a?oe=4</BaseURL>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>
+"""
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        ("vidgrab_ig", True),
+        ("vidgrab_ig_dash_v360", True),
+        ("vidgrab_ig_p1_720x1280", True),
+        (
+            "vidgrab_ig_dash_v360+vidgrab_ig_dash_a1",
+            True,
+        ),
+        ("", False),
+        ("best", False),
+        ("bestaudio/best", False),
+        ("vidgrab_ig_dash_v360+bestaudio", False),
+        ("vidgrab_igfoo", False),
+        ("18+140", False),
+    ],
+)
+def test_is_instagram_fast_format_selector(selector, expected):
+    assert is_instagram_fast_format_selector(selector) is expected
+
+
+def test_parse_public_page_dash_manifest_exposes_multiple_qualities():
+    media = _sample_public_page_media(
+        video_dash_manifest=_DASH_MANIFEST,
+        original_width=720,
+        original_height=1280,
+    )
+    info = instagram._parse_public_page_media(media, IG_TARGET)
+    formats = {fmt["format_id"]: fmt for fmt in info["formats"]}
+    # The progressive 720p MP4 stays as the fast direct option; the duplicate
+    # 720p DASH video representation is skipped, while 360p video + AAC audio
+    # are exposed for smaller downloads.
+    assert INSTAGRAM_FAST_FORMAT_ID in formats
+    assert INSTAGRAM_DASH_FORMAT_PREFIX + "v720" not in formats
+    low_video = formats[INSTAGRAM_DASH_FORMAT_PREFIX + "v360"]
+    assert low_video["url"] == "https://instagram.fccu9-3.fna.fbcdn.net/dash/v360.mp4?oe=3"
+    assert (low_video["width"], low_video["height"]) == (360, 640)
+    assert low_video["vcodec"] == "avc1.4d001e"
+    assert low_video["acodec"] == "none"
+    assert low_video["fps"] == 30.0
+    assert low_video["filesize"] == 120000
+    audio = formats[INSTAGRAM_DASH_FORMAT_PREFIX + "a1"]
+    assert audio["ext"] == "m4a"
+    assert audio["vcodec"] == "none"
+    assert audio["acodec"] == "mp4a.40.5"
+    assert audio["filesize"] == 40000
+
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+    assert [group["id"] for group in catalog.groups] == ["mp4", "mkv", "m4a", "mp3"]
+    mp4_group = next(group for group in catalog.groups if group["id"] == "mp4")
+    assert [option["quality"] for option in mp4_group["options"]] == ["720p", "360p"]
+    low_spec = next(
+        spec
+        for spec in catalog.specs.values()
+        if spec.kind == "video"
+        and spec.quality == "360p"
+        and spec.output_ext == "mp4"
+    )
+    assert low_spec.format_selector == (
+        "vidgrab_ig_dash_v360+vidgrab_ig_dash_a1"
+    )
+    assert is_instagram_fast_format_selector(low_spec.format_selector)
+    m4a_spec = next(
+        spec
+        for spec in catalog.specs.values()
+        if spec.kind == "audio" and spec.output_ext == "m4a"
+    )
+    assert m4a_spec.format_selector == "vidgrab_ig_dash_a1"
+
+
+def test_dash_manifest_with_unsafe_or_invalid_xml_is_ignored():
+    media = _sample_public_page_media(
+        video_dash_manifest='<!DOCTYPE MPD [<!ENTITY x "y">]><MPD/>'
+    )
+    info = instagram._parse_public_page_media(media, IG_TARGET)
+    assert [fmt["format_id"] for fmt in info["formats"]] == [
+        INSTAGRAM_FAST_FORMAT_ID
+    ]
+
+
+def test_fetch_fast_info_enriches_embed_with_public_dash_qualities(monkeypatch):
+    graphql_calls = []
+
+    def fake_urlopen(request, timeout=None):
+        if request.full_url.endswith("/embed/captioned/"):
+            return _FakeResponse(_embed_html(_sample_context()), request.full_url)
+        raise AssertionError(f"unexpected network call: {request.full_url}")
+
+    def fake_graphql(target, **kwargs):
+        graphql_calls.append(target.code)
+        return _sample_public_page_media(
+            video_dash_manifest=_DASH_MANIFEST,
+            original_width=720,
+            original_height=1280,
+        )
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(instagram, "_fetch_graphql_media", fake_graphql)
+    info = instagram.fetch_instagram_fast_info(IG_URL, timeout=5, use_cache=False)
+    assert info is not None
+    assert graphql_calls == ["Dd9zglGT6sg"]
+    # Embed metadata (caption, duration) is preserved; formats come from the
+    # richer public GraphQL media object.
+    assert info["title"] == "Comment “CAR” for the Prompt"
+    assert info["duration"] == 9.959
+    format_ids = [fmt["format_id"] for fmt in info["formats"]]
+    assert INSTAGRAM_FAST_FORMAT_ID in format_ids
+    assert "vidgrab_ig_dash_v360" in format_ids
+    assert "vidgrab_ig_dash_a1" in format_ids
+
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+    mp4_group = next(group for group in catalog.groups if group["id"] == "mp4")
+    assert [option["quality"] for option in mp4_group["options"]] == ["720p", "360p"]
+    assert any(spec.output_ext == "m4a" for spec in catalog.specs.values())
+    assert any(spec.output_ext == "mp3" for spec in catalog.specs.values())
+
+
+def test_fetch_fast_info_keeps_embed_when_graphql_enrichment_is_missing(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        return _FakeResponse(_embed_html(_sample_context()), request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(instagram, "_fetch_graphql_media", lambda target, **kwargs: None)
+    info = instagram.fetch_instagram_fast_info(IG_URL, timeout=5, use_cache=False)
+    assert info is not None
+    assert [fmt["format_id"] for fmt in info["formats"]] == [
+        INSTAGRAM_FAST_FORMAT_ID
+    ]
+    assert info["title"] == "Comment “CAR” for the Prompt"
+
+
+def test_fetch_fast_info_graphql_missing_without_oembed_is_transient(monkeypatch):
+    removed = "<html>The link to this photo or video may be broken, or the post may have been removed.</html>"
+    shell = "<html><title>Instagram</title><body>Login</body></html>"
+
+    def fake_urlopen(request, timeout=None):
+        if request.full_url.endswith("/embed/captioned/"):
+            return _FakeResponse(removed, request.full_url)
+        return _FakeResponse(shell, request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(instagram, "_fetch_graphql_media", lambda target, **kwargs: None)
+    monkeypatch.setattr(instagram, "_fetch_oembed_exists", lambda *a, **k: None)
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.fetch_instagram_fast_info(IG_URL, timeout=5, use_cache=False)
+    assert caught.value.code == "instagram_fetch_failed"
+    assert caught.value.permanent is False
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_code"),
+    [
+        (
+            "ERROR: [Instagram] This content is only available for registered users who follow this account",
+            "instagram_fetch_failed",
+        ),
+        (
+            "ERROR: [Instagram] Restricted Video: This video is restricted",
+            "instagram_fetch_failed",
+        ),
+        (
+            "ERROR: [Instagram] The webpage request was redirected to the login page. "
+            "You have exceeded the rate-limit for accessing posts anonymously",
+            "instagram_rate_limited",
+        ),
+        (
+            "ERROR: [Instagram] Instagram API is not granting access",
+            "instagram_fetch_failed",
+        ),
+        (
+            "ERROR: [Instagram] Dep1i9tvK5z: login required",
+            "instagram_fetch_failed",
+        ),
+        (
+            "ERROR: [Instagram] This account is private",
+            "instagram_fetch_failed",
+        ),
+    ],
+)
+def test_friendly_errors_never_report_login_required_for_instagram(raw, expected_code):
+    code, message = friendly_ytdlp_error(Exception(raw))
+    assert code == expected_code
+    assert code != "login_required"
+    assert "Login required" not in message
+    if expected_code == "instagram_fetch_failed":
+        assert message == INSTAGRAM_FETCH_FAILED_MESSAGE
+    else:
+        assert message == INSTAGRAM_RATE_LIMITED_MESSAGE

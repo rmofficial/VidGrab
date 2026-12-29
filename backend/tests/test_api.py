@@ -2055,6 +2055,311 @@ def test_instagram_fast_path_mp3_option_uses_process_ie_result(tmp_path, monkeyp
         assert FastAudioYDL.last_opts["postprocessors"][0]["key"] == "FFmpegExtractAudio"
 
 
+def _instagram_fast_info_multi():
+    info = _instagram_fast_info()
+    info["formats"].extend(
+        [
+            {
+                "format_id": "vidgrab_ig_dash_v360",
+                "url": "https://instagram.fccu9-3.fna.fbcdn.net/o1/v/t2/dash-low.mp4?oe=LOW",
+                "ext": "mp4",
+                "protocol": "https",
+                "width": 360,
+                "height": 640,
+                "vcodec": "avc1.4d001e",
+                "acodec": "none",
+                "tbr": 400.0,
+                "filesize": 100_000,
+                "http_headers": {
+                    "User-Agent": "Mozilla/5.0",
+                    "Referer": "https://www.instagram.com/",
+                },
+            },
+            {
+                "format_id": "vidgrab_ig_dash_a1",
+                "url": "https://instagram.fccu9-3.fna.fbcdn.net/o1/v/t2/dash-audio.m4a?oe=AUDIO",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.5",
+                "abr": 64.0,
+                "tbr": 64.0,
+                "filesize": 40_000,
+                "http_headers": {
+                    "User-Agent": "Mozilla/5.0",
+                    "Referer": "https://www.instagram.com/",
+                },
+            },
+        ]
+    )
+    return info
+
+
+def test_analyze_and_download_instagram_multiple_qualities_use_fast_info(tmp_path, monkeypatch):
+    fetch_calls = []
+
+    def fake_fetch(url, **kwargs):
+        fetch_calls.append((url, kwargs))
+        return copy.deepcopy(_instagram_fast_info_multi())
+
+    class MultiFormatYDL(FakeDownloadYDL):
+        processed: list = []
+
+        def process_ie_result(self, info, download=True):
+            type(self).processed.append(copy.deepcopy(info))
+            opts = self.opts
+            selector = str(opts.get("format") or "")
+            if opts.get("postprocessors"):
+                ext = "mp3"
+                data = _AUDIO_BYTES
+            elif opts.get("merge_output_format"):
+                ext = opts["merge_output_format"]
+                data = _VIDEO_BYTES
+            elif selector.endswith("_a1"):
+                ext = "m4a"
+                data = _AUDIO_BYTES
+            else:
+                ext = "mp4"
+                data = _VIDEO_BYTES
+            target = Path(str(opts["outtmpl"]).replace("%(ext)s", ext))
+            hooks = opts.get("progress_hooks", [])
+            for hook in hooks:
+                hook({
+                    "status": "downloading",
+                    "filename": str(target),
+                    "downloaded_bytes": len(data),
+                    "total_bytes": len(data),
+                    "speed": 2048.0,
+                    "eta": 0,
+                })
+            target.write_bytes(data)
+            for hook in hooks:
+                hook({"status": "finished", "filename": str(target)})
+            return {"requested_downloads": [{"filepath": str(target)}]}
+
+    monkeypatch.setattr("app.instagram.fetch_instagram_fast_info", fake_fetch)
+    with make_client(tmp_path, monkeypatch) as (client, _app):
+        monkeypatch.setattr("app.jobs.YoutubeDL", MultiFormatYDL)
+        url = "https://www.instagram.com/reel/Dd9zglGT6sg/"
+        analysis = _analyze(client, url)
+        assert [group["id"] for group in analysis["formats"]] == [
+            "mp4",
+            "mkv",
+            "m4a",
+            "mp3",
+        ]
+        mp4_group = next(g for g in analysis["formats"] if g["id"] == "mp4")
+        assert [o["quality"] for o in mp4_group["options"]] == ["720p", "360p"]
+        low_option = _find_option(analysis, "mp4", "360p")
+        assert low_option["size_bytes"] == 140_000
+        assert low_option["size_is_estimate"] is False
+
+        low = _find_option(analysis, "mp4", "360p")
+        created = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": low["id"]},
+        )
+        assert created.status_code == 200, created.text
+        job = _wait_for_job(client, created.json()["job_id"])
+        assert job["status"] == "ready", job
+        assert client.get(job["file_url"]).content == _VIDEO_BYTES
+        assert MultiFormatYDL.processed[-1]["formats"][1]["format_id"] == "vidgrab_ig_dash_v360"
+        assert MultiFormatYDL.last_opts["format"] == (
+            "vidgrab_ig_dash_v360+vidgrab_ig_dash_a1"
+        )
+        assert MultiFormatYDL.last_opts["merge_output_format"] == "mp4"
+
+        m4a = _find_option(analysis, "m4a")
+        created = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": m4a["id"]},
+        )
+        assert created.status_code == 200, created.text
+        job = _wait_for_job(client, created.json()["job_id"])
+        assert job["status"] == "ready", job
+        assert client.get(job["file_url"]).content == _AUDIO_BYTES
+        assert MultiFormatYDL.last_opts["format"] == "vidgrab_ig_dash_a1"
+        assert MultiFormatYDL.last_opts.get("postprocessors") is None
+
+        mp3 = _find_option(analysis, "mp3")
+        created = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": mp3["id"]},
+        )
+        assert created.status_code == 200, created.text
+        job = _wait_for_job(client, created.json()["job_id"])
+        assert job["status"] == "ready", job
+        assert job["mime_type"] == "audio/mpeg"
+        assert client.get(job["file_url"]).content == _AUDIO_BYTES
+        assert MultiFormatYDL.last_opts["format"] == "vidgrab_ig_dash_a1"
+        assert MultiFormatYDL.last_opts["postprocessors"][0]["key"] == "FFmpegExtractAudio"
+
+        high = _find_option(analysis, "mp4", "720p")
+        created = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": high["id"]},
+        )
+        assert created.status_code == 200, created.text
+        job = _wait_for_job(client, created.json()["job_id"])
+        assert job["status"] == "ready", job
+        assert MultiFormatYDL.last_opts["format"] == "vidgrab_ig"
+        assert len(fetch_calls) == 5
+
+
+def test_instagram_dash_job_falls_back_to_generic_selector_when_fast_info_misses(tmp_path, monkeypatch):
+    from app.errors import INSTAGRAM_FETCH_FAILED_MESSAGE
+    from app.instagram import InstagramFastError
+
+    fetch_calls = []
+
+    def fake_fetch(url, **kwargs):
+        fetch_calls.append(url)
+        if len(fetch_calls) == 1:
+            return copy.deepcopy(_instagram_fast_info_multi())
+        raise InstagramFastError(
+            "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE
+        )
+
+    class FallbackMultiYDL(FakeDownloadYDL):
+        process_calls = 0
+        extract_calls: list = []
+
+        def process_ie_result(self, info, download=True):
+            type(self).process_calls += 1
+            raise AssertionError("must not use fast info when the embed missed")
+
+        def extract_info(self, url, download=True):
+            type(self).extract_calls.append((url, self.opts.get("format")))
+            fmt = str(self.opts.get("format") or "")
+            ext = "m4a" if fmt.startswith("bestaudio") else "mp4"
+            target = Path(str(self.opts["outtmpl"]).replace("%(ext)s", ext))
+            target.write_bytes(_AUDIO_BYTES if ext == "m4a" else _VIDEO_BYTES)
+            return {"requested_downloads": [{"filepath": str(target)}]}
+
+    monkeypatch.setattr("app.instagram.fetch_instagram_fast_info", fake_fetch)
+    with make_client(tmp_path, monkeypatch) as (client, _app):
+        monkeypatch.setattr("app.jobs.YoutubeDL", FallbackMultiYDL)
+        url = "https://www.instagram.com/reel/Dd9zglGT6sg/"
+        analysis = _analyze(client, url)
+
+        low = _find_option(analysis, "mp4", "360p")
+        created = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": low["id"]},
+        )
+        assert created.status_code == 200, created.text
+        job = _wait_for_job(client, created.json()["job_id"])
+        assert job["status"] == "ready", job
+        assert client.get(job["file_url"]).content == _VIDEO_BYTES
+        assert FallbackMultiYDL.process_calls == 0
+        assert FallbackMultiYDL.extract_calls == [(url, "best")]
+
+        m4a = _find_option(analysis, "m4a")
+        created = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": m4a["id"]},
+        )
+        assert created.status_code == 200, created.text
+        job = _wait_for_job(client, created.json()["job_id"])
+        assert job["status"] == "ready", job
+        assert client.get(job["file_url"]).content == _AUDIO_BYTES
+        assert FallbackMultiYDL.process_calls == 0
+        assert FallbackMultiYDL.extract_calls[-1] == (url, "bestaudio/best")
+        assert len(fetch_calls) == 3
+
+
+def test_analyze_instagram_soft_unavailable_does_not_override_ytdlp_failure(tmp_path, monkeypatch):
+    from app.errors import (
+        INSTAGRAM_FETCH_FAILED_MESSAGE,
+        INSTAGRAM_UNAVAILABLE_MESSAGE,
+    )
+    from app.instagram import InstagramFastError
+
+    class FailedYDL(FakeAnalyzeYDL):
+        def extract_info(self, url, download=False):
+            raise Exception(
+                "ERROR: [Instagram] Dd9zglGT6sg: Requested content is not available, "
+                "rate-limit reached or login required. Use --cookies"
+            )
+
+    def fail_fast(url, **kwargs):
+        raise InstagramFastError(
+            "instagram_unavailable", INSTAGRAM_UNAVAILABLE_MESSAGE, permanent=False
+        )
+
+    monkeypatch.setattr("app.instagram.fetch_instagram_fast_info", fail_fast)
+    with make_client(tmp_path, monkeypatch) as (client, _app):
+        monkeypatch.setattr("app.analyzer.YoutubeDL", FailedYDL)
+        r = client.post(
+            "/api/v1/analyze",
+            json={"url": "https://www.instagram.com/reel/Dd9zglGT6sg/"},
+        )
+        assert r.status_code == 422, r.text
+        error = r.json()["error"]
+        assert error["code"] == "instagram_fetch_failed"
+        assert error["message"] == INSTAGRAM_FETCH_FAILED_MESSAGE
+        assert "unavailable" not in error["message"].lower()
+
+
+def test_analyze_instagram_generic_login_error_is_not_forwarded(tmp_path, monkeypatch):
+    from app.errors import INSTAGRAM_FETCH_FAILED_MESSAGE
+    from app.instagram import InstagramFastError
+
+    class LoginFailYDL(FakeAnalyzeYDL):
+        def extract_info(self, url, download=False):
+            raise Exception(
+                "ERROR: Private video. Sign in if you've been granted access"
+            )
+
+    def fail_fast(url, **kwargs):
+        raise InstagramFastError(
+            "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE, permanent=False
+        )
+
+    monkeypatch.setattr("app.instagram.fetch_instagram_fast_info", fail_fast)
+    with make_client(tmp_path, monkeypatch) as (client, _app):
+        monkeypatch.setattr("app.analyzer.YoutubeDL", LoginFailYDL)
+        r = client.post(
+            "/api/v1/analyze",
+            json={"url": "https://www.instagram.com/reel/Dd9zglGT6sg/"},
+        )
+        assert r.status_code == 422, r.text
+        error = r.json()["error"]
+        assert error["code"] == "instagram_fetch_failed"
+        assert error["message"] == INSTAGRAM_FETCH_FAILED_MESSAGE
+        assert "login" not in error["message"].lower()
+
+
+def test_instagram_download_generic_login_error_is_not_login_required(tmp_path, monkeypatch):
+    from app.errors import INSTAGRAM_FETCH_FAILED_MESSAGE
+
+    def fake_fetch(url, **kwargs):
+        return copy.deepcopy(_instagram_fast_info())
+
+    class LoginFailDownloadYDL(FakeDownloadYDL):
+        def process_ie_result(self, info, download=True):
+            raise Exception(
+                "ERROR: Private video. Sign in if you've been granted access"
+            )
+
+    monkeypatch.setattr("app.instagram.fetch_instagram_fast_info", fake_fetch)
+    with make_client(tmp_path, monkeypatch) as (client, _app):
+        monkeypatch.setattr("app.jobs.YoutubeDL", LoginFailDownloadYDL)
+        url = "https://www.instagram.com/reel/Dd9zglGT6sg/"
+        analysis = _analyze(client, url)
+        mp4 = _find_option(analysis, "mp4", "720p")
+        created = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": mp4["id"]},
+        )
+        assert created.status_code == 200, created.text
+        job = _wait_for_job(client, created.json()["job_id"])
+        assert job["status"] == "failed", job
+        assert job["error_code"] == "instagram_fetch_failed"
+        assert job["error"] == INSTAGRAM_FETCH_FAILED_MESSAGE
+        assert "login" not in (job["error"] or "").lower()
+
+
 # ----------------------------------------------------------- PornHub fast path
 PH_URL = "https://fr.pornhub.org/view_video.php?viewkey=648719015"
 

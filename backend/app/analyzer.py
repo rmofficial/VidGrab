@@ -19,7 +19,13 @@ from . import instagram as instagram_fast
 from . import pornhub as pornhub_fast
 from . import youtube
 from .config import Settings
-from .errors import AppError, describe_exception_for_log, friendly_ytdlp_error
+from .errors import (
+    INSTAGRAM_FETCH_FAILED_MESSAGE,
+    INSTAGRAM_RATE_LIMITED_MESSAGE,
+    AppError,
+    describe_exception_for_log,
+    friendly_ytdlp_error,
+)
 from .formatting import (
     clean_text,
     format_duration,
@@ -46,6 +52,25 @@ _INSTAGRAM_FALLBACK_CODES = frozenset(
         "instagram_fetch_failed",
     }
 )
+
+
+def _prefer_instagram_fast_failure(
+    fast_failure: instagram_fast.InstagramFastError | None,
+    fallback_code: str,
+) -> bool:
+    """Decide whether the fast-path failure reason should replace yt-dlp's.
+
+    Rate-limit/fetch failures from the lightweight public path are more
+    actionable than yt-dlp's generic extraction/login errors. A soft
+    "unavailable" verdict must not override yt-dlp's failure unless yt-dlp
+    itself reported the video unavailable: public posts can transiently get a
+    login/empty shell from one layer and should never be mislabeled removed.
+    """
+    if fast_failure is None or fallback_code not in _INSTAGRAM_FALLBACK_CODES:
+        return False
+    if fast_failure.code == "instagram_unavailable":
+        return fallback_code == "video_unavailable"
+    return True
 # When the regional-host PornHub fast path failed transiently and yt-dlp's
 # own extractor (which forces www.*) also failed, keep the fast path's
 # clearer reason instead of a generic extraction error.
@@ -498,11 +523,30 @@ class Analyzer:
                         )
                         info = None
                         continue
-                    if instagram_failure is not None and exc.code in _INSTAGRAM_FALLBACK_CODES:
+                    if (
+                        instagram_fast.is_instagram_url(url)
+                        and exc.code in {"login_required", "bot_check"}
+                    ):
+                        # Anonymous Instagram extraction often falls back to
+                        # a login/rate shell for public posts. Never surface
+                        # the generic "Login required" wording for them.
+                        if exc.code == "bot_check":
+                            exc = AppError(
+                                422,
+                                "instagram_rate_limited",
+                                INSTAGRAM_RATE_LIMITED_MESSAGE,
+                            )
+                        else:
+                            exc = AppError(
+                                422,
+                                "instagram_fetch_failed",
+                                INSTAGRAM_FETCH_FAILED_MESSAGE,
+                            )
+                    if _prefer_instagram_fast_failure(instagram_failure, exc.code):
                         raise AppError(422, instagram_failure.code, instagram_failure.message) from exc
                     if pornhub_failure is not None and exc.code in _PORNHUB_FALLBACK_CODES:
                         raise AppError(422, pornhub_failure.code, pornhub_failure.message) from exc
-                    raise
+                    raise exc
                 except Exception as exc:
                     error = self._friendly_error(exc)
                     if has_fallback and error.code in youtube.YOUTUBE_FAST_RETRY_CODES:
@@ -512,8 +556,24 @@ class Analyzer:
                         )
                         info = None
                         continue
+                    if (
+                        instagram_fast.is_instagram_url(url)
+                        and error.code in {"login_required", "bot_check"}
+                    ):
+                        if error.code == "bot_check":
+                            error = AppError(
+                                422,
+                                "instagram_rate_limited",
+                                INSTAGRAM_RATE_LIMITED_MESSAGE,
+                            )
+                        else:
+                            error = AppError(
+                                422,
+                                "instagram_fetch_failed",
+                                INSTAGRAM_FETCH_FAILED_MESSAGE,
+                            )
                     logger.warning("yt-dlp setup failed: %s", describe_exception_for_log(exc))
-                    if instagram_failure is not None and error.code in _INSTAGRAM_FALLBACK_CODES:
+                    if _prefer_instagram_fast_failure(instagram_failure, error.code):
                         raise AppError(422, instagram_failure.code, instagram_failure.message) from exc
                     if pornhub_failure is not None and error.code in _PORNHUB_FALLBACK_CODES:
                         raise AppError(422, pornhub_failure.code, pornhub_failure.message) from exc
