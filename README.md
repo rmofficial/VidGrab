@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.18** is the current release. This build is focused on making conversion **truly fast**: for 1440p/4K/8K sources with a 1080p+ H.264 + AAC stream available, the Recommended option is now that ready-to-play stream (download/remux only, no video conversion — higher resolutions remain selectable); software fallback uses x264 **`ultrafast`** (CRF 23, ~2× faster than `superfast`); Android hardware encoding now actually works via **`h264_mediacodec -ndk_codec 1`** after pruning bundled wrapper libraries that shadowed system `libmediandk`/`libandroid`; hardware failures are cached per resolution so a 4K failure no longer disables 1440p/1080p acceleration; and VP9 sources are preferred over AV1 at equal quality for faster decoding. It also keeps all earlier v1.4.18 fixes: bundled **QuickJS-ng 0.19.0** for YouTube public-video fetching with `visionos` fallback, PornHub HLS fix, HTML5/direct-video support, live conversion progress, 16-connection parallel downloads with missing-size Range probing, 4–16 device save segments, smoother conversion UI (FFmpeg `nice` 10, throttled polling/DOM/localStorage, transform shimmer), and separate **64-bit (`arm64-v8a`)** / **32-bit (`armeabi-v7a`)** APKs for older phones such as Realme C11. Latest v1.4.18 fixes: downloads now start immediately instead of waiting for bundled FFmpeg extraction (FFmpeg is awaited only at the postprocessor/finalization step that needs it), already-compatible H.264/AAC faststart MP4s skip ffprobe/FFmpeg entirely via a pure-Python MP4 inspector, public Instagram URLs no longer show a false “Login required” error and support `/share/...` redirects plus alternate embed/public-page fallbacks, the foreground notification says **Downloading** instead of “Server is preparing”, and backend polling/notification updates are faster. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
+> **Version 1.4.18** is the current release. This build is focused on making conversion **truly fast**: for 1440p/4K/8K sources with a 1080p+ H.264 + AAC stream available, the Recommended option is now that ready-to-play stream (download/remux only, no video conversion — higher resolutions remain selectable); software fallback uses x264 **`ultrafast`** (CRF 23, ~2× faster than `superfast`); Android hardware encoding now actually works via **`h264_mediacodec -ndk_codec 1`** after pruning bundled wrapper libraries that shadowed system `libmediandk`/`libandroid`; hardware failures are cached per resolution so a 4K failure no longer disables 1440p/1080p acceleration; and VP9 sources are preferred over AV1 at equal quality for faster decoding. It also keeps all earlier v1.4.18 fixes: bundled **QuickJS-ng 0.19.0** for YouTube public-video fetching with `visionos` fallback, PornHub HLS fix, HTML5/direct-video support, live conversion progress, 16-connection parallel downloads with missing-size Range probing, 4–16 device save segments, smoother conversion UI (FFmpeg `nice` 10, throttled polling/DOM/localStorage, transform shimmer), and separate **64-bit (`arm64-v8a`)** / **32-bit (`armeabi-v7a`)** APKs for older phones such as Realme C11. Latest v1.4.18 fixes: downloads now start immediately instead of waiting for bundled FFmpeg extraction (FFmpeg is awaited only at the postprocessor/finalization step that needs it), already-compatible H.264/AAC faststart MP4s skip ffprobe/FFmpeg entirely via a pure-Python MP4 inspector, public Instagram URLs no longer show a false “Login required”, “post unavailable” or “blocked” error (the fast path now layers embed HTML → public page JSON `video_versions` → anonymous logged-out web GraphQL → alternate embed → public oEmbed existence check, and only confirmed photo/carousel posts are final before yt-dlp fallback), `/share/...` redirects are resolved, the foreground notification says **Downloading** instead of “Server is preparing”, and backend polling/notification updates are faster. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
 
 ---
 
@@ -67,7 +67,7 @@ VidGrab uses yt-dlp (1,700+ extractors covering 1,000+ sites). Featured platform
 
 In addition, VidGrab has dedicated fast paths for:
 
-- **Instagram public posts/reels** — reads Instagram's public embed pages (no login/cookies/private API) for a direct progressive MP4. Supports `/p/`, `/reel/`, `/reels/`, `/tv/`, `/username/reel/` and `/share/...` links (redirect/canonical resolution), tries captioned and plain embed paths, and falls back to the public page JSON payload (`video_versions` for direct MP4 URLs, dimensions, owner, caption and date) plus Open Graph metadata. Embed “removed”/“copyright-blocked” verdicts are treated as hints and verified against the public page, so public reels are not falsely rejected while real removed/photo/carousel posts still get precise errors; anonymous extractor failures are reported as Instagram fetch failures instead of a false “Login required”.
+- **Instagram public posts/reels** — reads Instagram's public embed pages (no login/cookies/private API) for a direct progressive MP4. Supports `/p/`, `/reel/`, `/reels/`, `/tv/`, `/username/reel/` and `/share/...` links (redirect/canonical resolution), tries captioned and plain embed paths, then falls back to the regular public page JSON payload (`video_versions`/`video_url` for direct MP4 URLs, dimensions, owner, caption and date), the anonymous logged-out web GraphQL public post query used by that page, an alternate embed kind, and the public oEmbed endpoint for existence confirmation. Embed “removed”/“copyright-blocked” shells are never trusted as final on their own: a public reel still succeeds if any later public source has it, an oEmbed 200 never becomes a false “unavailable”, and only confirmed photo/carousel posts stop before yt-dlp fallback. Anonymous extractor failures are reported as Instagram fetch failures instead of a false “Login required”.
 - **PornHub public videos** — reads the page from the regional host you pasted (with fallback hosts) and resolves direct progressive MP4 URLs. **Public, non-premium videos only**; premium/paywalled hosts are never handled and no paywall or DRM is bypassed.
 - **Generic HTML5/direct-video pages** — yt-dlp's `HTML5MediaEmbed` results with unknown codec/dimension metadata (common on faphouse2.com and its mirrors/other HTML5 tube pages) are now recognized as playable muxed video instead of being dropped as “No downloadable formats”. Resolution is inferred from CDN file names such as `/1080.mp4`, and public preview/trailer streams are clearly labelled `Trailer`. Premium/paywalled full videos are not bypassed; only the publicly available stream is offered.
 
@@ -582,8 +582,8 @@ VidGrab 1.4.18 is published as two signed APKs. Pick the one matching your phone
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
 | File | `VidGrab-1.4.18-arm64-v8a.apk` | `VidGrab-1.4.18-armeabi-v7a.apk` |
-| Size | **60,746,719 bytes** (~57.9 MiB) | **54,084,576 bytes** (~51.6 MiB) |
-| SHA-256 | `4dda9f8417a0dd6ec0773401d490c4300e71d0526069e9e61917e48ec40a6136` | `f5b14e89981891322e10a3e34a068a76c26abd4b6dfe57dfd5e0fb181a46131d` |
+| Size | **60,754,653 bytes** (~57.9 MiB) | **54,093,256 bytes** (~51.6 MiB) |
+| SHA-256 | `e8f1cc3cb30f4a9599faa7bdfd19dbe68ece04326e6654cce4a277024b2ad622` | `e303c2ec38660d7cfb704565da47ed38b42cce672d107432b2de175a18c1406a` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
 | Version | `1.4.18` (`versionCode 25`) | `1.4.18` (`versionCode 25`) |
@@ -597,10 +597,10 @@ Download the APKs from the [v1.4.18 GitHub Release](https://github.com/rmofficia
 
 ```bash
 sha256sum VidGrab-1.4.18-arm64-v8a.apk
-# Expected: 4dda9f8417a0dd6ec0773401d490c4300e71d0526069e9e61917e48ec40a6136
+# Expected: e8f1cc3cb30f4a9599faa7bdfd19dbe68ece04326e6654cce4a277024b2ad622
 
 sha256sum VidGrab-1.4.18-armeabi-v7a.apk
-# Expected: f5b14e89981891322e10a3e34a068a76c26abd4b6dfe57dfd5e0fb181a46131d
+# Expected: e303c2ec38660d7cfb704565da47ed38b42cce672d107432b2de175a18c1406a
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -925,7 +925,7 @@ The software is provided "as is", without warranty of any kind, express or impli
 - **Instant download start & public Instagram fixes (latest build):**
   - Video jobs no longer block on bundled FFmpeg extraction before downloading; the transfer starts immediately with stage `Starting download…` and FFmpeg is awaited only at the postprocessor hook (MP3/merge) or conversion fallback.
   - Already-universal H.264/AAC faststart MP4s are recognized by a pure-Python MP4 inspector (`sniff_universal_mp4`) and copied into place without spawning ffprobe/FFmpeg.
-  - Public Instagram URLs no longer show “Login required” or false “post unavailable/blocked” errors: ambiguous anonymous extractor messages map to Instagram-specific fetch/rate-limit errors, the duplicated cookie sentence is removed, extraction supports `/share/...` redirects/canonical resolution and alternate `/embed/` paths, and embed removed/copyright-blocked verdicts are cross-checked against the regular public page's JSON `video_versions` payload (owner, caption, dimensions, direct MP4) before giving up.
+  - Public Instagram URLs no longer show “Login required” or false “post unavailable/blocked” errors: ambiguous anonymous extractor messages map to Instagram-specific fetch/rate-limit errors, the duplicated cookie sentence is removed, and extraction now uses layered public-only fallbacks — captioned embed → regular public page JSON (`video_versions`/`video_url`, owner, caption, dimensions, direct MP4) → anonymous logged-out web GraphQL public post query (same query the public page uses) → alternate embed kind → public oEmbed existence check. Embed removed/copyright-blocked shells are non-permanent hints, page JSON is parsed before generic removed text, oEmbed 200 prevents a false “unavailable”, and removed/blocked fast-path errors always get a yt-dlp retry; only confirmed photo/carousel errors are final.
   - Foreground notification now shows **Downloading** (`Downloading · X%` / `Starting download…`) instead of “Server is preparing”, with faster polling and notification refresh.
   - Added regression tests for all of the above.
 - **Super-fast conversion update:**
@@ -941,7 +941,7 @@ The software is provided "as is", without warranty of any kind, express or impli
 - Added live conversion progress fields (`conversion_percent`, `conversion_speed`); accepted `yuvj420p` H.264 as compatible so it is remuxed bit-for-bit; per-stream copying for compatible audio/video.
 - Fixed generic HTML5/direct-video pages (e.g., faphouse2.com and mirrors) showing “No downloadable formats”; public trailers are labelled `Trailer`; premium/paywalled content is never bypassed.
 - Added regression tests for ultrafast/CRF tuning, `-ndk_codec 1`, resolution-aware hardware fallback, FFmpeg wrapper-lib pruning, fast H.264 default and VP9-over-AV1 selection, plus all prior v1.4.18 coverage.
-- Tests: **251 passed**.
+- Tests: **259 passed**.
 
 ### v1.4.17 — `versionCode 24`
 - Fixed active format-tab text being invisible in the light theme: the light-theme white background override now applies only to inactive tabs/quick picks, while active ones keep the accent gradient and white text.
