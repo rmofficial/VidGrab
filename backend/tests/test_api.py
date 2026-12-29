@@ -1850,11 +1850,38 @@ def test_analyze_and_download_use_instagram_embed_fast_path(tmp_path, monkeypatc
         assert FastYDL.last_opts["format"] == "vidgrab_ig"
 
 
-def test_analyze_instagram_permanent_fast_path_error_skips_ytdlp(tmp_path, monkeypatch):
-    from app.errors import INSTAGRAM_UNAVAILABLE_MESSAGE
+def test_analyze_instagram_permanent_photo_error_skips_ytdlp(tmp_path, monkeypatch):
+    from app.errors import INSTAGRAM_NO_VIDEO_MESSAGE
     from app.instagram import InstagramFastError
 
     class CountingYDL(FakeAnalyzeYDL):
+        calls = 0
+
+        def extract_info(self, url, download=False):
+            type(self).calls += 1
+            return super().extract_info(url, download)
+
+    def fail_fast(url, **kwargs):
+        raise InstagramFastError(
+            "instagram_no_video", INSTAGRAM_NO_VIDEO_MESSAGE, permanent=True
+        )
+
+    monkeypatch.setattr("app.instagram.fetch_instagram_fast_info", fail_fast)
+    with make_client(tmp_path, monkeypatch) as (client, _app):
+        monkeypatch.setattr("app.analyzer.YoutubeDL", CountingYDL)
+        r = client.post("/api/v1/analyze", json={"url": "https://www.instagram.com/reel/Dep1i9tvK5z/"})
+        assert r.status_code == 422, r.text
+        error = r.json()["error"]
+        assert error["code"] == "instagram_no_video"
+        assert error["message"] == INSTAGRAM_NO_VIDEO_MESSAGE
+        assert CountingYDL.calls == 0
+
+
+def test_analyze_instagram_unavailable_fast_error_still_falls_back_to_ytdlp(tmp_path, monkeypatch):
+    from app.errors import INSTAGRAM_UNAVAILABLE_MESSAGE
+    from app.instagram import InstagramFastError
+
+    class FallbackYDL(FakeAnalyzeYDL):
         calls = 0
 
         def extract_info(self, url, download=False):
@@ -1868,13 +1895,10 @@ def test_analyze_instagram_permanent_fast_path_error_skips_ytdlp(tmp_path, monke
 
     monkeypatch.setattr("app.instagram.fetch_instagram_fast_info", fail_fast)
     with make_client(tmp_path, monkeypatch) as (client, _app):
-        monkeypatch.setattr("app.analyzer.YoutubeDL", CountingYDL)
-        r = client.post("/api/v1/analyze", json={"url": "https://www.instagram.com/reel/Dep1i9tvK5z/"})
-        assert r.status_code == 422, r.text
-        error = r.json()["error"]
-        assert error["code"] == "instagram_unavailable"
-        assert error["message"] == INSTAGRAM_UNAVAILABLE_MESSAGE
-        assert CountingYDL.calls == 0
+        monkeypatch.setattr("app.analyzer.YoutubeDL", FallbackYDL)
+        data = _analyze(client, "https://www.instagram.com/reel/Dd9zglGT6sg/")
+        assert data["title"].startswith("Sample Video")
+        assert FallbackYDL.calls == 1
 
 
 def test_analyze_instagram_transient_fast_path_falls_back_and_reports_specific_error(tmp_path, monkeypatch):

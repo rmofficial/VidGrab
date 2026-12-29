@@ -40,6 +40,8 @@ _INSTAGRAM_FALLBACK_CODES = frozenset(
         "analyze_failed",
         "extract_failed",
         "format_unavailable",
+        "no_formats",
+        "unsupported_url",
         "video_unavailable",
         "instagram_fetch_failed",
     }
@@ -397,10 +399,14 @@ class Analyzer:
                     proxy=self.settings.proxy,
                 )
             except instagram_fast.InstagramFastError as exc:
-                permanent_block = exc.permanent and (
-                    not cookies_configured
-                    or exc.code in {"playlist_unsupported", "instagram_no_video"}
-                )
+                # Only a confirmed photo/carousel is final. Removed/blocked/
+                # unavailable verdicts from the lightweight public HTML paths
+                # can be transient login/rate-limit shells, so always give
+                # yt-dlp a chance before surfacing them.
+                permanent_block = exc.permanent and exc.code in {
+                    "playlist_unsupported",
+                    "instagram_no_video",
+                }
                 if permanent_block:
                     logger.info(
                         "Instagram embed fast path rejected the link (%s): %s",
@@ -410,7 +416,7 @@ class Analyzer:
                     raise AppError(422, exc.code, exc.message) from exc
                 instagram_failure = exc
                 logger.info(
-                    "Instagram embed fast path unavailable (%s); trying yt-dlp",
+                    "Instagram fast path unavailable (%s); trying yt-dlp",
                     exc.code,
                 )
             except Exception as exc:

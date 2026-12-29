@@ -26,11 +26,21 @@ from app.instagram import (
 
 IG_URL = "https://www.instagram.com/reel/Dd9zglGT6sg/"
 IG_TARGET = parse_instagram_url(IG_URL)
+_REAL_FETCH_GRAPHQL_SESSION = instagram._fetch_graphql_session
 
 
 @pytest.fixture(autouse=True)
-def _clear_instagram_cache():
+def _clear_instagram_cache(monkeypatch):
     instagram.clear_instagram_cache()
+    # Unit tests must never touch the live GraphQL/oEmbed fallbacks unless a
+    # test explicitly overrides them.
+    def _no_graphql_session(**kwargs):
+        raise InstagramFastError(
+            "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE
+        )
+
+    monkeypatch.setattr(instagram, "_fetch_graphql_session", _no_graphql_session)
+    monkeypatch.setattr(instagram, "_fetch_oembed_exists", lambda *a, **k: None)
     yield
     instagram.clear_instagram_cache()
 
@@ -254,7 +264,7 @@ def test_parse_embed_builds_single_progressive_info_with_numeric_sizes():
         (
             "<html>The link to this photo or video may be broken, or the post may have been removed.</html>",
             "instagram_unavailable",
-            True,
+            False,
             INSTAGRAM_UNAVAILABLE_MESSAGE,
         ),
         (
@@ -361,17 +371,15 @@ def test_fetch_fast_info_reports_unavailable_after_both_404(monkeypatch):
         raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b""))
 
     monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(instagram, "_fetch_oembed_exists", lambda *a, **k: False)
     with pytest.raises(InstagramFastError) as caught:
         instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
     assert caught.value.code == "instagram_unavailable"
-    assert caught.value.permanent is True
+    assert caught.value.permanent is False
     assert calls == [
         "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
         "https://www.instagram.com/reel/Dd9zglGT6sg/",
         "https://www.instagram.com/p/Dd9zglGT6sg/embed/captioned/",
-        "https://www.instagram.com/p/Dd9zglGT6sg/",
-        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/",
-        "https://www.instagram.com/p/Dd9zglGT6sg/embed/",
     ]
 
 
@@ -469,7 +477,7 @@ def test_parse_public_html_reports_removed_or_login_shell():
             "<html>Sorry, this page isn't available</html>", IG_TARGET
         )
     assert removed.value.code == "instagram_unavailable"
-    assert removed.value.permanent is True
+    assert removed.value.permanent is False
     with pytest.raises(InstagramFastError) as shell:
         instagram.parse_instagram_public_html("<html>Login • Instagram</html>", IG_TARGET)
     assert shell.value.code == "instagram_fetch_failed"
@@ -574,10 +582,180 @@ def test_fetch_fast_info_reports_unavailable_when_embed_and_page_have_no_media(m
         return _FakeResponse(shell, request.full_url)
 
     monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    # Inconclusive fallbacks (oEmbed unknown/GraphQL unavailable) stay
+    # transient rather than falsely claiming the post was removed.
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert caught.value.code == "instagram_fetch_failed"
+    assert caught.value.permanent is False
+
+    monkeypatch.setattr(instagram, "_fetch_oembed_exists", lambda *a, **k: False)
     with pytest.raises(InstagramFastError) as caught:
         instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
     assert caught.value.code == "instagram_unavailable"
-    assert caught.value.permanent is True
+    assert caught.value.permanent is False
+
+
+def test_fetch_fast_info_uses_graphql_when_embed_and_page_html_are_shells(monkeypatch):
+    calls = []
+    shells = {
+        "embed": _embed_html(_sample_context(context_overrides={"copyright_blocked": True})),
+        "page": "<html><title>Instagram</title><body>Login</body></html>",
+    }
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        if request.full_url.endswith("/embed/captioned/"):
+            return _FakeResponse(shells["embed"], request.full_url)
+        return _FakeResponse(shells["page"], request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(
+        instagram,
+        "_fetch_graphql_media",
+        lambda target, **kwargs: _sample_public_page_media(),
+    )
+    info = instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert info is not None
+    assert info["title"] == "Public page caption"
+    assert info["uploader"] == "naveensingh_bth"
+    assert info["formats"][0]["url"].endswith("page-video.mp4?oe=TEST")
+    assert calls == [
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/",
+    ]
+
+
+def test_graphql_media_does_not_use_removed_or_blocked_html_hints(monkeypatch):
+    # Valid public JSON must win over generic "removed" boilerplate on the
+    # public page shell.
+    html = _public_page_html(_sample_public_page_media()).replace(
+        "</body>",
+        "The link to this photo or video may be broken, or the post may have been removed.</body>",
+    )
+    info = instagram.parse_instagram_public_html(html, IG_TARGET)
+    assert info["formats"][0]["url"].endswith("page-video.mp4?oe=TEST")
+
+
+def test_fetch_fast_info_uses_oembed_to_avoid_false_unavailable(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        if request.full_url.endswith("/embed/captioned/"):
+            return _FakeResponse(
+                "<html>Sorry, this page isn't available</html>", request.full_url
+            )
+        return _FakeResponse("<html><body>Login</body></html>", request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(instagram, "_fetch_oembed_exists", lambda *a, **k: True)
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    # The post exists according to oEmbed, so never report it as removed.
+    assert caught.value.code == "instagram_fetch_failed"
+    assert caught.value.permanent is False
+
+
+def test_fetch_fast_info_oembed_404_is_the_only_removed_confirmation(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        if request.full_url.endswith("/embed/captioned/"):
+            return _FakeResponse(
+                _embed_html(_sample_context(context_overrides={"copyright_blocked": True})),
+                request.full_url,
+            )
+        return _FakeResponse("<html><body>Login</body></html>", request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(instagram, "_fetch_oembed_exists", lambda *a, **k: False)
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert caught.value.code == "instagram_unavailable"
+    assert caught.value.permanent is False
+
+
+def test_fetch_graphql_media_parses_public_video_payload(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["url"] = request.full_url
+        captured["headers"] = {k.lower(): v for k, v in request.header_items()}
+        captured["body"] = request.data
+        payload = {
+            "data": {
+                "xig_polaris_media": {
+                    "if_not_gated_logged_out": _sample_public_page_media()
+                }
+            }
+        }
+        return _FakeResponse(json.dumps(payload), request.full_url)
+
+    monkeypatch.setattr(
+        instagram,
+        "_fetch_graphql_session",
+        lambda **kwargs: {
+            "cookies": "csrftoken=test; mid=abc",
+            "csrf": "test",
+            "lsd": "lsd-token",
+            "expires_at": 9999999999.0,
+        },
+    )
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    media = instagram._fetch_graphql_media(IG_TARGET, timeout=5, proxy=None)
+    assert media is not None
+    assert media["code"] == "Dd9zglGT6sg"
+    assert captured["url"] == "https://www.instagram.com/api/graphql"
+    assert captured["headers"]["x-fb-lsd"] == "lsd-token"
+    assert captured["headers"]["x-csrftoken"] == "test"
+    assert captured["headers"]["referer"] == IG_URL
+    assert b"PolarisLoggedOutDesktopWWWPostRootContentQuery" in captured["body"]
+    info = instagram._parse_public_page_media(media, IG_TARGET)
+    assert info["formats"][0]["url"].endswith("page-video.mp4?oe=TEST")
+
+
+def test_fetch_graphql_media_returns_none_for_valid_missing_post(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        payload = {"data": {"xig_polaris_media": {"if_not_gated_logged_out": None}}}
+        return _FakeResponse(json.dumps(payload), request.full_url)
+
+    monkeypatch.setattr(
+        instagram,
+        "_fetch_graphql_session",
+        lambda **kwargs: {
+            "cookies": "csrftoken=test; mid=abc",
+            "csrf": "test",
+            "lsd": "lsd-token",
+            "expires_at": 9999999999.0,
+        },
+    )
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    assert instagram._fetch_graphql_media(IG_TARGET, timeout=5, proxy=None) is None
+
+
+def test_fetch_graphql_session_parses_homepage_cookies_and_lsd(monkeypatch):
+    class _Headers:
+        def get_all(self, name):
+            if name.lower() == "set-cookie":
+                return [
+                    "csrftoken=csrf123; expires=Wed, 02-Feb-2028 05:55:09 GMT",
+                    "mid=mid456; expires=Wed, 02-Feb-2028 05:55:09 GMT",
+                ]
+            return []
+
+    class _HomeResponse(_FakeResponse):
+        def __init__(self):
+            super().__init__(
+                '<html><script>["LSD",[],{"token":"lsd789"}]</script></html>',
+                "https://www.instagram.com/",
+            )
+            self.headers = _Headers()
+
+    monkeypatch.setattr(
+        instagram.urllib.request, "urlopen", lambda request, timeout=None: _HomeResponse()
+    )
+    instagram.clear_instagram_cache()
+    session = _REAL_FETCH_GRAPHQL_SESSION(timeout=5, proxy=None)
+    assert session["csrf"] == "csrf123"
+    assert session["lsd"] == "lsd789"
+    assert "csrftoken=csrf123" in session["cookies"]
+    assert "mid=mid456" in session["cookies"]
 
 
 def test_friendly_errors_for_instagram_extractor_messages():
