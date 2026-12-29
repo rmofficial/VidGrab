@@ -377,14 +377,15 @@ def parse_instagram_embed_html(html: str, target: InstagramTarget) -> dict[str, 
         _raise("instagram_fetch_failed")
 
     post_context = context.get("context") if isinstance(context.get("context"), dict) else {}
-    if post_context.get("copyright_blocked"):
-        _raise("instagram_blocked", permanent=True)
-
     gql_data = context.get("gql_data") if isinstance(context.get("gql_data"), dict) else {}
     media = gql_data.get("shortcode_media")
     if not isinstance(media, dict):
         if post_context.get("copyright_blocked"):
-            _raise("instagram_blocked", permanent=True)
+            # The logged-out embed sometimes flags a public clip as
+            # copyright-blocked while the regular public page still exposes
+            # its playable video_versions. Treat this as a soft hint so the
+            # caller can check the public page before rejecting.
+            _raise("instagram_blocked")
         _raise("instagram_fetch_failed")
 
     typename = str(media.get("__typename") or post_context.get("type") or "")
@@ -399,8 +400,10 @@ def parse_instagram_embed_html(html: str, target: InstagramTarget) -> dict[str, 
     if typename == "GraphImage" or media.get("is_video") is False:
         _raise("instagram_no_video", permanent=True)
 
-    if media.get("copyright_blocked"):
-        _raise("instagram_blocked", permanent=True)
+    if media.get("copyright_blocked") or post_context.get("copyright_blocked"):
+        # Same as above: do not permanently reject a public clip from the
+        # embed's copyright flag alone; the public page is checked first.
+        _raise("instagram_blocked")
 
     return _build_info(target, media)
 
@@ -466,12 +469,187 @@ def _canonical_from_public_html(html: str) -> InstagramTarget | None:
     return None
 
 
+_JSON_SCRIPT_RE = re.compile(
+    r"<script\b[^>]*type=[\"']application/json[\"'][^>]*>(.*?)</script>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _iter_json_script_payloads(html: str):
+    for match in _JSON_SCRIPT_RE.finditer(html):
+        raw = match.group(1).strip()
+        if not raw or len(raw) > 2_000_000:
+            continue
+        try:
+            yield json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+
+
+def _public_media_score(media: dict[str, Any], code: str) -> int:
+    if str(media.get("code") or "") != code:
+        return -1
+    score = 0
+    versions = media.get("video_versions")
+    if isinstance(versions, (list, dict)) and versions:
+        score += 20
+    if media.get("media_type") is not None:
+        score += 5
+    if media.get("__typename") or media.get("__isXIGPolarisMedia"):
+        score += 3
+    if media.get("original_width") or media.get("original_height"):
+        score += 2
+    if isinstance(media.get("user"), dict):
+        score += 2
+    if media.get("caption") or media.get("accessibility_caption"):
+        score += 2
+    if media.get("display_uri"):
+        score += 1
+    return score
+
+
+def _find_public_page_media(html: str, target: InstagramTarget) -> dict[str, Any] | None:
+    best: dict[str, Any] | None = None
+    best_score = 0
+    code = target.code
+
+    def walk(node: Any) -> None:
+        nonlocal best, best_score
+        if isinstance(node, dict):
+            if node.get("code") == code:
+                score = _public_media_score(node, code)
+                if score > best_score:
+                    best_score = score
+                    best = node
+            for value in node.values():
+                if isinstance(value, (dict, list)):
+                    walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                if isinstance(value, (dict, list)):
+                    walk(value)
+
+    if not isinstance(html, str) or not html:
+        return None
+    for payload in _iter_json_script_payloads(html):
+        walk(payload)
+    return best
+
+
+def _select_video_version(versions: Any) -> tuple[str, int | None, int | None] | None:
+    if isinstance(versions, dict):
+        versions = list(versions.values())
+    if not isinstance(versions, list):
+        return None
+    best: tuple[int, str, int | None, int | None] | None = None
+    for item in versions:
+        if isinstance(item, str):
+            url = _safe_http_url(item)
+            width = height = None
+        elif isinstance(item, dict):
+            url = _safe_http_url(item.get("url"))
+            width = _positive_int(item.get("width")) or _positive_int(item.get("original_width"))
+            height = _positive_int(item.get("height")) or _positive_int(item.get("original_height"))
+        else:
+            continue
+        if not url:
+            continue
+        area = (width or 0) * (height or 0)
+        if best is None or area > best[0]:
+            best = (area, url, width, height)
+    if best is None:
+        return None
+    return best[1], best[2], best[3]
+
+
+def _display_uri_from_public_media(media: dict[str, Any]) -> str | None:
+    direct = _safe_http_url(media.get("display_uri"))
+    if direct:
+        return direct
+    images = media.get("image_versions2")
+    if isinstance(images, dict):
+        candidates = images.get("candidates")
+        if isinstance(candidates, list):
+            for item in candidates:
+                if isinstance(item, dict):
+                    url = _safe_http_url(item.get("url"))
+                    if url:
+                        return url
+    return None
+
+
+def _parse_public_page_media(
+    media: dict[str, Any], target: InstagramTarget
+) -> dict[str, Any]:
+    media_type = media.get("media_type")
+    typename = str(media.get("__typename") or media.get("__isXIGPolarisMedia") or "")
+    product_type = str(media.get("product_type") or "")
+    carousel_count = _positive_int(media.get("carousel_media_count"))
+    if (
+        media_type == 8
+        or carousel_count is not None
+        or "Carousel" in typename
+        or "Sidecar" in typename
+        or product_type in {"carousel_container", "carousel"}
+        or isinstance(media.get("carousel_media"), list)
+        or isinstance(media.get("edge_sidecar_to_children"), dict)
+    ):
+        _raise("playlist_unsupported", permanent=True)
+
+    if media_type == 1 or "ImageMedia" in typename or typename == "GraphImage":
+        _raise("instagram_no_video", permanent=True)
+
+    selected = _select_video_version(media.get("video_versions"))
+    if selected is None:
+        if media_type == 2 or "Video" in typename or typename == "GraphVideo":
+            # The page knows this is a video but did not expose a playable
+            # progressive URL; treat as transient so yt-dlp can try.
+            _raise("instagram_fetch_failed")
+        _raise("instagram_fetch_failed")
+
+    video_url, version_width, version_height = selected
+    width = _positive_int(media.get("original_width")) or version_width
+    height = _positive_int(media.get("original_height")) or version_height
+    user = media.get("user") if isinstance(media.get("user"), dict) else {}
+    owner: dict[str, Any] = {}
+    username = _clean_single_line(user.get("username"))
+    if username:
+        owner["username"] = username
+    full_name = _clean_single_line(user.get("full_name"))
+    if full_name:
+        owner["full_name"] = full_name
+    owner_id = _clean_single_line(user.get("pk") or user.get("id"))
+    if owner_id:
+        owner["id"] = owner_id
+
+    caption = media.get("caption")
+    if not isinstance(caption, (dict, str)):
+        caption = media.get("accessibility_caption") or ""
+
+    media_info: dict[str, Any] = {
+        "video_url": video_url,
+        "dimensions": {"width": width, "height": height},
+        "owner": owner,
+        "caption": caption,
+        "display_url": _display_uri_from_public_media(media),
+        "taken_at_timestamp": media.get("taken_at"),
+        "video_view_count": media.get("play_count") or media.get("view_count"),
+    }
+    duration = _positive_float(media.get("video_duration")) or _positive_float(
+        media.get("duration")
+    )
+    if duration:
+        media_info["video_duration"] = duration
+    return _build_info(target, media_info)
+
+
 def parse_instagram_public_html(html: str, target: InstagramTarget) -> dict[str, Any]:
     """Extract a public video from the regular post/reel page HTML.
 
-    Used only as a fallback when both embed pages omit ``contextJSON``. Public
-    pages still expose Open Graph video metadata for many reels; anything
-    weaker (login wall, removed post, rate limit) produces a precise error.
+    Public Instagram pages embed a JSON data payload containing a media object
+    (``video_versions``, dimensions, owner, caption) even when the embed widget
+    says the post was removed or copyright-blocked. Anything weaker (login
+    wall, removed post, rate limit) produces a precise error.
     """
     context = _load_context(html) if isinstance(html, str) else None
     if context is not None:
@@ -483,6 +661,10 @@ def parse_instagram_public_html(html: str, target: InstagramTarget) -> dict[str,
         _raise("instagram_rate_limited")
     if not isinstance(html, str) or not html:
         _raise("instagram_fetch_failed")
+
+    page_media = _find_public_page_media(html, target)
+    if page_media is not None:
+        return _parse_public_page_media(page_media, target)
 
     metas = _meta_content(html)
     video_url: str | None = None
@@ -502,8 +684,6 @@ def parse_instagram_public_html(html: str, target: InstagramTarget) -> dict[str,
         "caption": metas.get("og:description") or metas.get("twitter:description") or "",
         "display_url": metas.get("og:image") or metas.get("twitter:image") or "",
     }
-    # Some pages expose duration or dimensions as meta tags; parse what is
-    # available while leaving the rest to yt-dlp's size estimator.
     width = _positive_int(metas.get("og:video:width"))
     height = _positive_int(metas.get("og:video:height"))
     if width or height:
@@ -636,19 +816,28 @@ def _resolve_share_target(
 
 
 def _fetch_candidates(target: InstagramTarget) -> list[tuple[str, str]]:
-    """Return ``(url, parser_kind)`` candidates in fastest-first order."""
+    """Return ``(url, parser_kind)`` candidates in fastest-first order.
+
+    The canonical embed page is fastest when it works. The regular public page
+    comes second because it still exposes ``video_versions`` when the embed
+    says the post is copyright-blocked or unavailable.
+    """
     candidates: list[tuple[str, str]] = []
-    for kind in target.embed_kinds:
-        candidates.append(
-            (f"https://www.instagram.com/{kind}/{target.code}/embed/captioned/", "embed")
-        )
-        candidates.append(
-            (f"https://www.instagram.com/{kind}/{target.code}/embed/", "embed")
-        )
-    for kind in target.embed_kinds:
-        candidates.append(
-            (f"https://www.instagram.com/{kind}/{target.code}/", "page")
-        )
+    seen: set[str] = set()
+
+    def add(url: str, parser_kind: str) -> None:
+        if url not in seen:
+            seen.add(url)
+            candidates.append((url, parser_kind))
+
+    kinds = target.embed_kinds
+    for kind in kinds:
+        add(f"https://www.instagram.com/{kind}/{target.code}/embed/captioned/", "embed")
+        add(f"https://www.instagram.com/{kind}/{target.code}/", "page")
+    for kind in kinds:
+        add(f"https://www.instagram.com/{kind}/{target.code}/embed/", "embed")
+    for kind in kinds:
+        add(f"https://www.instagram.com/{kind}/{target.code}/", "page")
     return candidates
 
 
@@ -659,6 +848,7 @@ def _fetch_from_embed(
     proxy: str | None,
 ) -> dict[str, Any]:
     last_missing: InstagramFastError | None = None
+    saw_removed_or_blocked = False
     saw_response = False
     candidates = _fetch_candidates(target)
     for index, (url, parser_kind) in enumerate(candidates):
@@ -671,9 +861,6 @@ def _fetch_from_embed(
             if exc.code == 429 or any(needle in lower_body for needle in _RATE_LIMIT_NEEDLES):
                 _raise("instagram_rate_limited")
             if exc.code in {400, 404}:
-                # Alternate embed/page paths may still resolve the post; only
-                # conclude unavailable after every supported path returns 404.
-                # Keep a concrete non-permanent parse failure if one was seen.
                 if saw_response and last_missing is not None and not last_missing.permanent:
                     if has_more:
                         continue
@@ -691,8 +878,6 @@ def _fetch_from_embed(
             reason = getattr(exc, "reason", None)
             if isinstance(reason, (TimeoutError, socket.timeout)):
                 _raise("instagram_fetch_failed")
-            # Connectivity failure: trying another URL on the same host only
-            # adds latency; let yt-dlp/network error handling take over.
             _raise("instagram_fetch_failed")
         except InstagramFastError:
             raise
@@ -705,15 +890,37 @@ def _fetch_from_embed(
                 return parse_instagram_public_html(html, target)
             return parse_instagram_embed_html(html, target)
         except InstagramFastError as exc:
-            if exc.permanent or exc.code == "instagram_rate_limited":
+            # Explicit photo/carousel/rate-limit verdicts are final.
+            if exc.code in {
+                "playlist_unsupported",
+                "instagram_no_video",
+                "instagram_rate_limited",
+            }:
+                raise
+            if exc.code == "instagram_blocked":
+                saw_removed_or_blocked = True
+            if exc.permanent:
+                # "Removed" pages from the embed are not trusted as final:
+                # the public page is checked next before giving up.
+                saw_removed_or_blocked = True
+                last_missing = InstagramFastError(
+                    "instagram_fetch_failed", INSTAGRAM_FETCH_FAILED_MESSAGE
+                )
+                if has_more:
+                    continue
+                if not saw_removed_or_blocked:
+                    raise
                 raise
             last_missing = exc
-            # A shell/empty-context page for one path may still render in an
-            # alternate path; try the next candidate, then report the failure.
             if has_more:
                 continue
+            if saw_removed_or_blocked:
+                _raise("instagram_unavailable", permanent=True)
             raise
+
     if saw_response and last_missing is not None:
+        if saw_removed_or_blocked and last_missing.code == "instagram_fetch_failed":
+            _raise("instagram_unavailable", permanent=True)
         raise last_missing
     if last_missing is not None:
         raise last_missing

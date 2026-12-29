@@ -74,6 +74,78 @@ def _embed_html(context):
     )
 
 
+def _public_page_html(media):
+    payload = {
+        "require": [
+            [
+                "ScheduledServerJS",
+                "handle",
+                None,
+                [
+                    {
+                        "__bbox": {
+                            "require": [
+                                [
+                                    "PolarisPostActionLoadPostQueryQuery",
+                                    "handle",
+                                    None,
+                                    [
+                                        {
+                                            "__bbox": {
+                                                "result": {
+                                                    "data": {
+                                                        "xig_polaris_media": {
+                                                            "if_not_gated_logged_out": media
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ],
+                                ]
+                            ]
+                        }
+                    }
+                ],
+            ]
+        ]
+    }
+    return (
+        "<html><head><title>Instagram</title></head><body>"
+        '<script type="application/json" nonce="x" data-sjs>'
+        + json.dumps(payload, ensure_ascii=False)
+        + "</script></body></html>"
+    )
+
+
+def _sample_public_page_media(**overrides):
+    media = {
+        "__typename": "XIGPolarisVideoMedia",
+        "__isXIGPolarisMedia": "XIGPolarisVideoMedia",
+        "code": "Dd9zglGT6sg",
+        "media_type": 2,
+        "product_type": "clips",
+        "original_width": 720,
+        "original_height": 1280,
+        "caption": {"text": "Public page caption\nSecond line"},
+        "display_uri": "https://scontent.cdninstagram.com/thumb.jpg",
+        "taken_at": 1797774726,
+        "user": {"pk": "4230970654", "username": "naveensingh_bth", "full_name": "Naveen"},
+        "video_versions": [
+            {
+                "type": 101,
+                "url": "https://instagram.fccu9-3.fna.fbcdn.net/o1/v/t2/page-video.mp4?oe=TEST",
+            },
+            {
+                "type": 102,
+                "url": "https://instagram.fccu9-3.fna.fbcdn.net/o1/v/t2/page-video-low.mp4?oe=TEST",
+            },
+        ],
+    }
+    media.update(overrides)
+    return media
+
+
 class _FakeResponse:
     def __init__(self, body: str, url: str, status: int = 200):
         self._body = body.encode("utf-8")
@@ -188,7 +260,7 @@ def test_parse_embed_builds_single_progressive_info_with_numeric_sizes():
         (
             _embed_html(_sample_context(context_overrides={"copyright_blocked": True})),
             "instagram_blocked",
-            True,
+            False,
             INSTAGRAM_BLOCKED_MESSAGE,
         ),
         (
@@ -276,7 +348,7 @@ def test_fetch_fast_info_retries_alternate_embed_path_on_404(monkeypatch):
     assert info is not None
     assert calls == [
         "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
-        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/",
         "https://www.instagram.com/p/Dd9zglGT6sg/embed/captioned/",
     ]
 
@@ -295,11 +367,11 @@ def test_fetch_fast_info_reports_unavailable_after_both_404(monkeypatch):
     assert caught.value.permanent is True
     assert calls == [
         "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
-        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/",
-        "https://www.instagram.com/p/Dd9zglGT6sg/embed/captioned/",
-        "https://www.instagram.com/p/Dd9zglGT6sg/embed/",
         "https://www.instagram.com/reel/Dd9zglGT6sg/",
+        "https://www.instagram.com/p/Dd9zglGT6sg/embed/captioned/",
         "https://www.instagram.com/p/Dd9zglGT6sg/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/",
+        "https://www.instagram.com/p/Dd9zglGT6sg/embed/",
     ]
 
 
@@ -401,6 +473,111 @@ def test_parse_public_html_reports_removed_or_login_shell():
     with pytest.raises(InstagramFastError) as shell:
         instagram.parse_instagram_public_html("<html>Login • Instagram</html>", IG_TARGET)
     assert shell.value.code == "instagram_fetch_failed"
+
+
+def test_parse_public_page_video_versions_metadata():
+    html = _public_page_html(_sample_public_page_media())
+    info = instagram.parse_instagram_public_html(html, IG_TARGET)
+    assert info["title"] == "Public page caption"
+    assert info["uploader"] == "naveensingh_bth"
+    assert info["thumbnail"] == "https://scontent.cdninstagram.com/thumb.jpg"
+    assert info.get("view_count") is None
+    assert info["upload_date"] == "20261220"
+    fmt = info["formats"][0]
+    assert fmt["url"] == "https://instagram.fccu9-3.fna.fbcdn.net/o1/v/t2/page-video.mp4?oe=TEST"
+    assert (fmt["width"], fmt["height"]) == (720, 1280)
+
+
+def test_parse_public_page_classifies_photo_and_carousel():
+    photo = _public_page_html(
+        _sample_public_page_media(
+            __typename="XIGPolarisImageMedia",
+            __isXIGPolarisMedia="XIGPolarisImageMedia",
+            media_type=1,
+            product_type="feed",
+            video_versions=None,
+        )
+    )
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.parse_instagram_public_html(photo, IG_TARGET)
+    assert caught.value.code == "instagram_no_video"
+    assert caught.value.permanent is True
+
+    carousel = _public_page_html(
+        _sample_public_page_media(
+            __typename="XIGPolarisCarouselMedia",
+            __isXIGPolarisMedia="XIGPolarisCarouselMedia",
+            media_type=8,
+            product_type="carousel_container",
+            carousel_media_count=2,
+        )
+    )
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.parse_instagram_public_html(carousel, IG_TARGET)
+    assert caught.value.code == "playlist_unsupported"
+    assert caught.value.permanent is True
+
+
+def test_fetch_fast_info_uses_public_page_when_embed_flags_copyright_blocked(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        if request.full_url.endswith("/embed/captioned/"):
+            return _FakeResponse(
+                _embed_html(_sample_context(context_overrides={"copyright_blocked": True})),
+                request.full_url,
+            )
+        return _FakeResponse(
+            _public_page_html(_sample_public_page_media()), request.full_url
+        )
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    info = instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert info is not None
+    assert info["title"] == "Public page caption"
+    assert calls == [
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/",
+    ]
+
+
+def test_fetch_fast_info_uses_public_page_when_embed_says_removed(monkeypatch):
+    calls = []
+    removed = "<html>The link to this photo or video may be broken, or the post may have been removed.</html>"
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        if request.full_url.endswith("/embed/captioned/"):
+            return _FakeResponse(removed, request.full_url)
+        return _FakeResponse(
+            _public_page_html(_sample_public_page_media()), request.full_url
+        )
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    info = instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert info is not None
+    assert info["formats"][0]["url"].endswith("page-video.mp4?oe=TEST")
+    assert calls == [
+        "https://www.instagram.com/reel/Dd9zglGT6sg/embed/captioned/",
+        "https://www.instagram.com/reel/Dd9zglGT6sg/",
+    ]
+
+
+def test_fetch_fast_info_reports_unavailable_when_embed_and_page_have_no_media(monkeypatch):
+    removed = "<html>The link to this photo or video may be broken, or the post may have been removed.</html>"
+    shell = "<html><title>Instagram</title><body>Login</body></html>"
+
+    def fake_urlopen(request, timeout=None):
+        if request.full_url.endswith("/embed/captioned/"):
+            return _FakeResponse(removed, request.full_url)
+        return _FakeResponse(shell, request.full_url)
+
+    monkeypatch.setattr(instagram.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(InstagramFastError) as caught:
+        instagram.fetch_instagram_fast_info(IG_URL, timeout=5)
+    assert caught.value.code == "instagram_unavailable"
+    assert caught.value.permanent is True
 
 
 def test_friendly_errors_for_instagram_extractor_messages():
