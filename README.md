@@ -3,8 +3,8 @@
 **A self-contained Android video downloader — pick the exact format, quality and size, then download with pause/resume, multi-connection speed and a built-in offline backend.**
 
 - **Repository:** https://github.com/rmofficial/VidGrab
-- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.18
-- **Version:** `1.4.18` (`versionCode 25`) · Package `com.vidgrab.app`
+- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.19
+- **Version:** `1.4.19` (`versionCode 26`) · Package `com.vidgrab.app`
 - **Platform:** Android 8.0+ (API 26+) · `arm64-v8a` (64-bit) and `armeabi-v7a` (32-bit)
 - **Developer:** Rahul Mandal · [github.com/rmofficial](https://github.com/rmofficial)
 
@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.18** is the current release. This build is focused on making conversion **truly fast**: for 1440p/4K/8K sources with a 1080p+ H.264 + AAC stream available, the Recommended option is now that ready-to-play stream (download/remux only, no video conversion — higher resolutions remain selectable); software fallback uses x264 **`ultrafast`** (CRF 23, ~2× faster than `superfast`); Android hardware encoding now actually works via **`h264_mediacodec -ndk_codec 1`** after pruning bundled wrapper libraries that shadowed system `libmediandk`/`libandroid`; hardware failures are cached per resolution so a 4K failure no longer disables 1440p/1080p acceleration; and VP9 sources are preferred over AV1 at equal quality for faster decoding. It also keeps all earlier v1.4.18 fixes: bundled **QuickJS-ng 0.19.0** for YouTube public-video fetching with `visionos` fallback, PornHub HLS fix, HTML5/direct-video support, live conversion progress, 16-connection parallel downloads with missing-size Range probing, 4–16 device save segments, smoother conversion UI (FFmpeg `nice` 10, throttled polling/DOM/localStorage, transform shimmer), and separate **64-bit (`arm64-v8a`)** / **32-bit (`armeabi-v7a`)** APKs for older phones such as Realme C11. Latest v1.4.18 fixes: downloads now start immediately instead of waiting for bundled FFmpeg extraction (FFmpeg is awaited only at the postprocessor/finalization step that needs it), already-compatible H.264/AAC faststart MP4s skip ffprobe/FFmpeg entirely via a pure-Python MP4 inspector, **Instagram fetching is much faster** (the public desktop post page and embed are fetched concurrently with browser-like headers and gzip/deflate compression, live analysis typically ~1.3–3 s), public Instagram reels/posts expose **all selectable qualities** from the public page's `data-sjs` JSON `video_dash_manifest`, including distinct `FBQualityLabel` tiers that share the same encoded pixel dimensions (e.g. 240p/270p/360p/480p/540p/640p/720p + 1080p) and a correctly labelled 720p H.264/AAC progressive direct MP4 instead of trusting upload metadata dimensions (DASH video tiers are merged with AAC audio as MP4/MKV, plus M4A/MP3 audio), public Instagram URLs no longer show a false “Login required”, “post unavailable” or “blocked” error (the fast path layers embed HTML → public page JSON `data-sjs` / `video_versions` → anonymous logged-out web GraphQL → alternate embed → public oEmbed existence check, only an explicit oEmbed 400/404 confirms removal, and only confirmed photo/carousel posts are final before yt-dlp fallback), private/followers-only `/share/...` links fail fast with a clear `instagram_private` message, public `/share/...` redirects are resolved, the foreground notification says **Downloading** instead of “Server is preparing”, and backend polling/notification updates are faster. Everything from v1.4.17 remains unchanged. See [Release History](#16-release-history).
+> **Version 1.4.19** is the current release, focused on smoothness and stability. It cuts UI jank and background work: polling updates are coalesced into one animation-frame pass with cached active-card elements and no hidden-page DOM writes; the analyze flow waits for the embedded server with lightweight health probes instead of thrashing the health UI; loading/expiry tickers are slower or on-demand; and the empty-state orb and loading-skeleton shimmer are static. Native download persistence and sidecar saves are throttled while status changes still save immediately, foreground notification updates are content-keyed and ~0.9 s, watcher polling is relaxed from 400 ms to 650 ms, backend startup probes back off instead of a fixed 120 ms loop, and WebView focus/resume work runs only when needed. Everything from v1.4.18 remains: fast public Instagram fetch (~1.3–3 s live), all selectable DASH qualities with distinct `FBQualityLabel` tiers, a correctly labelled 720p-class H.264/AAC direct MP4, merged DASH MP4/MKV and M4A/MP3 options, fast `instagram_private` errors for private/followers-only `/share/...` links, no false “Login required”/“post unavailable” errors on public posts, instant download start without waiting for FFmpeg extraction, pure-Python MP4 faststart detection, hardware `h264_mediacodec -ndk_codec 1` and `ultrafast` software fallback, 16-connection parallel downloads with missing-size Range probing, 4–16 device save segments, live conversion progress, QuickJS-ng 0.19.0 for public YouTube fetching, PornHub HLS fix, HTML5/direct-video support, optional opt-in cookies, and separate 64-bit (`arm64-v8a`) / 32-bit (`armeabi-v7a`) APKs. See [Release History](#16-release-history).
 
 ---
 
@@ -237,7 +237,7 @@ These features were deliberately removed and are not part of the app:
 | UI settings/history | WebView `localStorage` |
 | Native task/watch state | `SharedPreferences` (`vidgrab_downloader`, `vidgrab_native`) |
 
-**Storage planning:** the 64-bit APK is about 60.1 MB and the 32-bit APK about 53.5 MB. The first launch extracts FFmpeg (~84 MB on 64-bit, ~58 MB on 32-bit). Keeping **250 MB+ free** is recommended for normal use. During the save phase of a large file, roughly **2× the file size** should be free (the embedded backend copy plus the device `.part` file).
+**Storage planning:** the 64-bit APK is about 58.0 MiB (60.8 MB) and the 32-bit APK about 51.6 MiB (54.1 MB). The first launch extracts FFmpeg (~84 MB on 64-bit, ~58 MB on 32-bit). Keeping **250 MB+ free** is recommended for normal use. During the save phase of a large file, roughly **2× the file size** should be free (the embedded backend copy plus the device `.part` file).
 
 ---
 
@@ -248,8 +248,8 @@ VidGrab/
 ├── README.md                         # This document
 ├── README.v12.bak                    # Legacy README backup (historical)
 ├── .gitignore                        # Excludes build outputs, signing keys, secrets
-├── VidGrab-1.4.18-arm64-v8a.apk      # Signed 64-bit release APK (download/build output)
-├── VidGrab-1.4.18-armeabi-v7a.apk    # Signed 32-bit release APK for older phones
+├── VidGrab-1.4.19-arm64-v8a.apk      # Signed 64-bit release APK (download/build output)
+├── VidGrab-1.4.19-armeabi-v7a.apk    # Signed 32-bit release APK for older phones
 ├── android/
 │   ├── app/
 │   │   ├── build.gradle.kts          # App config, signing, Chaquopy setup
@@ -550,7 +550,7 @@ All settings are optional. Defaults below reflect `backend/app/config.py`; copy 
 
 - The embedded server always listens on `127.0.0.1:8000` and uses the built-in defaults. No server URL, API key or backend configuration UI is exposed in the app.
 - For development, a different backend URL can be baked in at build time with `-Pvidgrab.backendUrl=...` (see [Build from Source](#10-build-from-source)).
-- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.18`.
+- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.19`.
 
 ### 7.4 Optional cookies (own/authorized content only)
 
@@ -574,33 +574,33 @@ Never share or commit your cookies file. Only use it for content you own or are 
 
 ### 8.1 Release APK details
 
-VidGrab 1.4.18 is published as two signed APKs. Pick the one matching your phone's CPU architecture:
+VidGrab 1.4.19 is published as two signed APKs. Pick the one matching your phone's CPU architecture:
 
-- **`VidGrab-1.4.18-arm64-v8a.apk`** — 64-bit ARM (most phones from ~2016 onward).
-- **`VidGrab-1.4.18-armeabi-v7a.apk`** — 32-bit ARM (older phones running 32-bit Android, including Realme C11 variants).
+- **`VidGrab-1.4.19-arm64-v8a.apk`** — 64-bit ARM (most phones from ~2016 onward).
+- **`VidGrab-1.4.19-armeabi-v7a.apk`** — 32-bit ARM (older phones running 32-bit Android, including Realme C11 variants).
 
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
-| File | `VidGrab-1.4.18-arm64-v8a.apk` | `VidGrab-1.4.18-armeabi-v7a.apk` |
-| Size | **60,771,053 bytes** (~58.0 MiB) | **54,110,379 bytes** (~51.6 MiB) |
-| SHA-256 | `83be5d9e78810a89348207b34c84c9ee800d68fbbbc8d4784afa522a2fa371af` | `20b295312a620bbbe18b927c1ecc43d1f45a20cc7add2d05e08e0af99698bc80` |
+| File | `VidGrab-1.4.19-arm64-v8a.apk` | `VidGrab-1.4.19-armeabi-v7a.apk` |
+| Size | **60,775,813 bytes** (~58.0 MiB) | **54,114,660 bytes** (~51.6 MiB) |
+| SHA-256 | `8fbab7175e35dd1cebbbc86e7509ee66de60188647629497283067f6aaff1d50` | `f4b159584054469a1ecfab31d69e3696718b8997e025e83faf5df95aeb584fb4` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
-| Version | `1.4.18` (`versionCode 25`) | `1.4.18` (`versionCode 25`) |
+| Version | `1.4.19` (`versionCode 26`) | `1.4.19` (`versionCode 26`) |
 | Min / Target SDK | 26 / 36 | 26 / 36 |
 | Signature | APK Signature Scheme v2 + v3 | APK Signature Scheme v2 + v3 |
 | Signing certificate SHA-256 | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` |
 
-The older generic asset name `VidGrab-1.4.18-release.apk` is kept as an alias of the 64-bit build for existing links.
+The older generic asset name `VidGrab-1.4.19-release.apk` is kept as an alias of the 64-bit build for existing links.
 
-Download the APKs from the [v1.4.18 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.18) or build them yourself. Verify the checksum before installing:
+Download the APKs from the [v1.4.19 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.19) or build them yourself. Verify the checksum before installing:
 
 ```bash
-sha256sum VidGrab-1.4.18-arm64-v8a.apk
-# Expected: 83be5d9e78810a89348207b34c84c9ee800d68fbbbc8d4784afa522a2fa371af
+sha256sum VidGrab-1.4.19-arm64-v8a.apk
+# Expected: 8fbab7175e35dd1cebbbc86e7509ee66de60188647629497283067f6aaff1d50
 
-sha256sum VidGrab-1.4.18-armeabi-v7a.apk
-# Expected: 20b295312a620bbbe18b927c1ecc43d1f45a20cc7add2d05e08e0af99698bc80
+sha256sum VidGrab-1.4.19-armeabi-v7a.apk
+# Expected: f4b159584054469a1ecfab31d69e3696718b8997e025e83faf5df95aeb584fb4
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -614,9 +614,9 @@ An `.idsig` file from a build is not required for installation and can be ignore
 
 ### 8.3 Installation steps
 
-1. Copy the matching APK (64-bit or 32-bit) to the phone and tap it (or run `adb install -r VidGrab-1.4.18-armeabi-v7a.apk` on a 32-bit phone / `adb install -r VidGrab-1.4.18-arm64-v8a.apk` on a 64-bit phone). Allow "Install unknown apps" if prompted.
+1. Copy the matching APK (64-bit or 32-bit) to the phone and tap it (or run `adb install -r VidGrab-1.4.19-armeabi-v7a.apk` on a 32-bit phone / `adb install -r VidGrab-1.4.19-arm64-v8a.apk` on a 64-bit phone). Allow "Install unknown apps" if prompted.
 2. Open VidGrab. The first launch can take a few seconds while the WebView initializes and FFmpeg is extracted. The health pill shows "Starting server…" and then "Online".
-3. Confirm **Settings → About VidGrab** shows Version `1.4.18` and a connected server with FFmpeg ready.
+3. Confirm **Settings → About VidGrab** shows Version `1.4.19` and a connected server with FFmpeg ready.
 4. Paste or share a public video link, choose a format option, and tap **Download**. The file is saved to `Downloads/VidGrab/`.
 
 ### 8.4 Permissions
@@ -632,7 +632,7 @@ An `.idsig` file from a build is not required for installation and can be ignore
 The build environment has no adb, physical device or emulator. After installing, confirm:
 
 - [ ] The health pill reaches "Online" within a few seconds.
-- [ ] **Settings → About** shows Version `1.4.18`; there is no App updates card or updater option.
+- [ ] **Settings → About** shows Version `1.4.19`; there is no App updates card or updater option.
 - [ ] Each result option shows one **Download** button beside its numeric size; no External button exists anywhere.
 - [ ] Dark/Light theme switching is instant and the layout remains readable.
 - [ ] A public YouTube link analyzes and downloads without cookies (bundled QuickJS runtime enabled; health shows `js_runtimes_enabled: ["quickjs"]`).
@@ -691,11 +691,11 @@ Key toolchain versions (see `android/build.gradle.kts`, `android/app/build.gradl
 cd android
 # 64-bit build (default)
 ./gradlew clean :app:assembleRelease --console=plain
-cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.18-arm64-v8a.apk
+cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.19-arm64-v8a.apk
 
 # 32-bit build for old ARM phones (Realme C11 etc.)
 ./gradlew clean :app:assembleRelease -Pvidgrab.targetAbi=armeabi-v7a --console=plain
-cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.18-armeabi-v7a.apk
+cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.19-armeabi-v7a.apk
 # Output: app/build/outputs/apk/release/app-release.apk (+ .idsig)
 ```
 
@@ -735,7 +735,7 @@ cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.18-armeabi-v7a.a
   keyPassword=your-key-password
   ```
 
-- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.18 APK verifies with v2 + v3.
+- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.19 APK verifies with v2 + v3.
 - **Never commit** `keystore.properties`, `*.jks` / `*.keystore`, `.env`, cookies files or API keys. They are listed in `.gitignore`.
 - The repository's existing keystore is a development key for personal testing/sideloading. For a Play Store or long-term public release, generate your own keystore and keep it backed up securely.
 
@@ -763,7 +763,7 @@ Verification:
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/health
-# Expect version "1.4.18", embedded false (standalone), ffmpeg_available true, etc.
+# Expect version "1.4.19", embedded false (standalone), ffmpeg_available true, etc.
 ```
 
 API documentation page: `http://127.0.0.1:8000/docs`.
@@ -801,7 +801,7 @@ yt-dlp 2026.12.12 needs a supported JavaScript runtime to solve YouTube's JS cha
 ```bash
 cd backend
 .venv/bin/python -m pytest -q
-# 285 passed
+# 290 passed
 ```
 
 Test modules:
@@ -822,16 +822,17 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 
 - `node --check android/app/src/main/assets/www/js/app.js`
 - HTML checks: no duplicate IDs, no nested buttons.
-- CSS checks: balanced braces (at v1.4.18), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView).
+- CSS checks: balanced braces (at v1.4.19), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView).
 
-### 11.3 Release verification (v1.4.18)
+### 11.3 Release verification (v1.4.19)
 
-- Release build: GitHub Actions `release-build.yml` run `52496178596` → **success** (commit `378869d`).
+- Release build: GitHub Actions `release-build.yml` run `52888943059` → **success** (commit `9018bf9`).
 - `apksigner verify`: signed with certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` (v2 + v3 schemes enabled).
-- Built two signed APKs: `VidGrab-1.4.18-arm64-v8a.apk` and `VidGrab-1.4.18-armeabi-v7a.apk`.
-- Package metadata for both: `versionCode 25`, `versionName 1.4.18`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
-- APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.18`, and the bundled Python bytecode includes the super-fast conversion changes: `-ndk_codec 1` hardware command, `ultrafast`/CRF 23 software preset, resolution-aware hardware failure cache, FFmpeg wrapper-lib pruning, fast H.264 default selection and VP9-over-AV1 preference. Local Termux test with the same extracted/pruned arm64 payload and `h264_mediacodec -ndk_codec 1` produced a valid 1440p H.264 Main output via the phone's MediaCodec encoder.
-- Bundled Python includes the concurrent gzip/deflate Instagram fetch, `data-sjs` manifest parser with `FBQualityLabel` quality hints, 720p progressive labelling and fast `instagram_private` share-link handling; bundled frontend contains the live-speed UI, conversion-progress display, throttled polling/localStorage and active-card DOM diffing for smoother conversion, plus version `1.4.18`.
+- Built two signed APKs: `VidGrab-1.4.19-arm64-v8a.apk` (60,775,813 bytes, SHA-256 `8fbab7175e35dd1cebbbc86e7509ee66de60188647629497283067f6aaff1d50`) and `VidGrab-1.4.19-armeabi-v7a.apk` (54,114,660 bytes, SHA-256 `f4b159584054469a1ecfab31d69e3696718b8997e025e83faf5df95aeb584fb4`).
+- Package metadata for both: `versionCode 26`, `versionName 1.4.19`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
+- Workflow and local APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.19`, and the bundled frontend/backend include the v1.4.19 smoothness changes (coalesced active-card rendering, on-demand expiry timer, throttled persistence, content-keyed notifications, backed-off startup probes) while retaining the v1.4.18 Instagram and conversion fixes.
+- Backend tests: **290 passed**. Live smoke test: public reel `DfMtSLnv2i6` analyzed in ~2.0 s with 720p/540p/360p options; selected 720p direct MP4 downloaded and ffprobe confirmed H.264 720×1280 + AAC. Private share link `DYeDmtB9J` failed fast (~1.1 s) with `instagram_private`.
+- Previous v1.4.18 release was verified in run `52496178596` (commit `378869d`).
 
 ### 11.4 Not verified in the build environment
 
@@ -920,6 +921,15 @@ The software is provided "as is", without warranty of any kind, express or impli
 ---
 
 ## 16. Release History
+
+### v1.4.19 — `versionCode 26`
+- **Smoothness & stability update:**
+  - **UI responsiveness:** polling refreshes are coalesced into one `requestAnimationFrame` pass, skipped while the app is hidden and refreshed on return; active download cards cache their child elements and diff text/classes before writing; loading ticker relaxed from 100 ms to 200 ms; the preview expiry countdown uses a timer only while an active visible preview exists; loading/startup text is diffed before touching the DOM; empty-state orb and skeleton shimmer animations are disabled.
+  - **Cold-start analyze wait:** `Fetch formats` now waits for the embedded server with lightweight direct `/api/v1/health` probes (220 ms interval, no health-UI DOM thrash), shows a “Starting the video service…” state, pauses the overlapping background retry timer while waiting, and smoothly hands retry control back on timeout/cancel.
+  - **Foreground service & persistence:** progress-only SharedPreferences writes for device tasks (`DownloadStore`) and backend watches (`WatchStore`) are throttled to ~1.2–1.5 s while status/error/pause/completion transitions still save immediately; segment sidecars save ~1 s (pause/finish force-save); notifications are keyed to content changes and throttled to ~0.9 s; watcher polling relaxed from 400 ms to 650 ms; duplicate watcher guard removed; service shutdown flushes dirty progress.
+  - **Startup & WebView lifecycle:** native backend auto-start probes start at 150 ms and back off to 500 ms (~2/s) instead of a fixed 120 ms loop; embedded Python startup poll relaxed to 50 ms; WebView `onWindowFocusChanged` no longer replays the full JS resume path, focus/invalidate happen only when needed, and duplicate resume notifications within 500 ms are coalesced.
+  - **Retained:** everything from v1.4.18 (fast public Instagram fetch and full DASH quality ladder, direct 720p H.264/AAC MP4, `instagram_private` fast-fail, instant download start, conversion/hardware fixes, QuickJS-ng, PornHub HLS fix, HTML5 support, 16-connection parallel downloads, 4–16 save segments, dual-ABI signed APKs).
+- **Tests:** 290 backend tests passed; JS syntax, HTML duplicate-ID and CSS brace checks passed; live Instagram smoke + ffprobe passed; CI release build succeeded.
 
 ### v1.4.18 — `versionCode 25`
 - **Instant download start & public Instagram fixes (latest build):**
