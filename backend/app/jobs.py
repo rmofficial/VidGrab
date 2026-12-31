@@ -219,6 +219,7 @@ class Job:
     retry_count: int = 0
     retrying: bool = False
     resumable: bool = False
+    expected_duration: float | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
     pause_event: threading.Event = field(default_factory=threading.Event)
     wake_event: threading.Event = field(default_factory=threading.Event)
@@ -262,6 +263,7 @@ class JobManager:
             "mime_type": job.mime_type,
             "retry_count": job.retry_count,
             "resumable": bool(job.resumable),
+            "expected_duration": job.expected_duration,
         }
 
     def _persist_job_locked(self, job: Job) -> None:
@@ -338,6 +340,11 @@ class JobManager:
                 mime_type=str(raw.get("mime_type") or mime_type_for_ext(option.output_ext)),
                 retry_count=max(0, int(raw.get("retry_count") or 0)),
                 resumable=bool(raw.get("resumable")),
+                expected_duration=(
+                    float(raw["expected_duration"])
+                    if raw.get("expected_duration")
+                    else None
+                ),
             )
         except (TypeError, ValueError):
             return None
@@ -456,6 +463,11 @@ class JobManager:
             filename=build_download_filename(record.base_filename, option.file_tag, delivered_ext),
             job_dir=job_dir,
             mime_type=mime_type_for_ext(delivered_ext),
+            expected_duration=(
+                float(record.duration_seconds)
+                if record.duration_seconds and record.duration_seconds > 0
+                else None
+            ),
         )
         with self._lock:
             self._jobs[job.id] = job
@@ -779,6 +791,11 @@ class JobManager:
                 "overwrites": False,
                 "retries": self.settings.download_retries,
                 "fragment_retries": self.settings.download_fragment_retries,
+                # Never let yt-dlp silently skip a failed HLS/DASH fragment:
+                # a missing segment can still leave a playable-looking but
+                # truncated file. Make it fatal so the job retries/resumes
+                # from its saved fragment index and partial data.
+                "skip_unavailable_fragments": False,
                 "file_access_retries": 5,
                 "extractor_retries": 2,
                 "socket_timeout": self.settings.download_socket_timeout,
@@ -1159,6 +1176,7 @@ class JobManager:
                     on_progress=_on_progress,
                     cancel_event=job.cancel_event,
                     pause_event=job.pause_event,
+                    expected_duration=job.expected_duration,
                 )
             except tvcompat.TvCompatCancelled as exc:
                 raise DownloadCancelled() from exc

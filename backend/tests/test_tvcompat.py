@@ -844,3 +844,118 @@ def test_ensure_universal_mp4_fast_copy_never_spawns_ffmpeg(tmp_path, monkeypatc
     assert modes == ["copy"]
     assert target.read_bytes() == payload
     assert not source.exists()
+
+def _path_dependent_ffprobe(tmp_path: Path, source_payload: dict, output_payload: dict) -> str:
+    return _write_tool(
+        tmp_path / "path-ffprobe",
+        "import json, sys\n"
+        f"source = {source_payload!r}\n"
+        f"output = {output_payload!r}\n"
+        "is_output = any(part.endswith('.tv-tmp.mp4') for part in sys.argv[1:])\n"
+        "print(json.dumps(output if is_output else source))\n",
+    )
+
+
+def test_ensure_universal_mp4_rejects_truncated_output(tmp_path):
+    source_payload = _probe_payload(video="vp9", audio="opus", duration=10.0)
+    output_payload = _probe_payload(video="h264", audio="aac", duration=3.0)
+    ffprobe = _path_dependent_ffprobe(tmp_path, source_payload, output_payload)
+    ffmpeg = _fake_ffmpeg(tmp_path)
+    source = tmp_path / "media.webm"
+    source.write_bytes(b"webm-data")
+    target = tmp_path / "Final.mp4"
+    with pytest.raises(TvCompatError, match="incomplete or truncated"):
+        ensure_universal_mp4(
+            object(),
+            source,
+            target,
+            ffmpeg_override=ffmpeg,
+            ffprobe_override=ffprobe,
+        )
+    # The bad output is discarded and the downloaded source is preserved for retry.
+    assert source.is_file()
+    assert not target.exists()
+    assert not list(tmp_path.glob("*.tv-tmp*"))
+
+
+def test_ensure_universal_mp4_rejects_output_missing_audio(tmp_path):
+    source_payload = _probe_payload(video="vp9", audio="aac", duration=10.0)
+    output_payload = _probe_payload(video="h264", audio=None, duration=10.0)
+    ffprobe = _path_dependent_ffprobe(tmp_path, source_payload, output_payload)
+    ffmpeg = _fake_ffmpeg(tmp_path)
+    source = tmp_path / "media.webm"
+    source.write_bytes(b"webm-data")
+    target = tmp_path / "Final.mp4"
+    with pytest.raises(TvCompatError, match="audio track is missing"):
+        ensure_universal_mp4(
+            object(),
+            source,
+            target,
+            ffmpeg_override=ffmpeg,
+            ffprobe_override=ffprobe,
+        )
+    assert source.is_file()
+    assert not target.exists()
+
+
+def test_ensure_universal_mp4_checks_expected_duration(tmp_path):
+    source_payload = _probe_payload(video="vp9", audio="aac", duration=10.0)
+    output_payload = _probe_payload(video="h264", audio="aac", duration=10.0)
+    ffprobe = _path_dependent_ffprobe(tmp_path, source_payload, output_payload)
+    ffmpeg = _fake_ffmpeg(tmp_path)
+    source = tmp_path / "media.webm"
+    source.write_bytes(b"webm-data")
+    target = tmp_path / "Final.mp4"
+    with pytest.raises(TvCompatError, match="incomplete or truncated"):
+        ensure_universal_mp4(
+            object(),
+            source,
+            target,
+            ffmpeg_override=ffmpeg,
+            ffprobe_override=ffprobe,
+            expected_duration=30.0,
+        )
+    assert source.is_file()
+    assert not target.exists()
+
+
+def test_ensure_universal_mp4_copy_mode_rejects_truncated_download(tmp_path):
+    ffprobe = _fake_ffprobe(tmp_path, _probe_payload(duration=3.0))
+    ffmpeg = _fake_ffmpeg(tmp_path)
+    source = tmp_path / "media.mp4"
+    data = _faststart_mp4_bytes()
+    source.write_bytes(data)
+    target = tmp_path / "Final.mp4"
+    with pytest.raises(TvCompatError, match="incomplete or truncated"):
+        ensure_universal_mp4(
+            object(),
+            source,
+            target,
+            ffmpeg_override=ffmpeg,
+            ffprobe_override=ffprobe,
+            expected_duration=10.0,
+        )
+    # Keep the downloaded source so the transient retry can resume/retry.
+    assert source.is_file()
+    assert not target.exists()
+
+
+def test_ensure_universal_mp4_catches_missing_hls_segment_duration(tmp_path):
+    # 335 s video missing one ~5 s segment (330 s) must not pass validation.
+    source_payload = _probe_payload(video="vp9", audio="aac", duration=330.0)
+    output_payload = _probe_payload(video="h264", audio="aac", duration=330.0)
+    ffprobe = _path_dependent_ffprobe(tmp_path, source_payload, output_payload)
+    ffmpeg = _fake_ffmpeg(tmp_path)
+    source = tmp_path / "media.mp4"
+    source.write_bytes(b"mp4-data")
+    target = tmp_path / "Final.mp4"
+    with pytest.raises(TvCompatError, match="incomplete or truncated"):
+        ensure_universal_mp4(
+            object(),
+            source,
+            target,
+            ffmpeg_override=ffmpeg,
+            ffprobe_override=ffprobe,
+            expected_duration=335.0,
+        )
+    assert source.is_file()

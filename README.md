@@ -3,8 +3,8 @@
 **A self-contained Android video downloader — pick the exact format, quality and size, then download with pause/resume, multi-connection speed and a built-in offline backend.**
 
 - **Repository:** https://github.com/rmofficial/VidGrab
-- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.20
-- **Version:** `1.4.20` (`versionCode 27`) · Package `com.vidgrab.app`
+- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.21
+- **Version:** `1.4.21` (`versionCode 28`) · Package `com.vidgrab.app`
 - **Platform:** Android 8.0+ (API 26+) · `arm64-v8a` (64-bit) and `armeabi-v7a` (32-bit)
 - **Developer:** Rahul Mandal · [github.com/rmofficial](https://github.com/rmofficial)
 
@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.20** is the current release, fixing the **Dark → Light theme-switch shake**. The theme-switch helper previously forced `animation: none` on every element for a couple of frames, which cancelled and replayed entrance animations (`fadeUp` on the active view, cards, notices, download cards) and continuous animations (spinner, pulse, progress shimmer), making the Appearance page jump/fade on every switch. Now only CSS **transitions** are suppressed during the switch, so theme colors change instantly without the page sliding or jittering while animations keep running smoothly. Everything from v1.4.19 remains: coalesced animation-frame polling updates, cached active cards, on-demand expiry timer, lightweight startup health probes with “Starting the video service…”, static empty-state orb/skeleton shimmer, throttled native progress persistence, content-keyed ~0.9 s foreground notifications, 650 ms watcher polling, backed-off startup probes and cheaper WebView resume. Everything from v1.4.18 also remains: fast public Instagram fetch (~1.3–3 s live), all selectable DASH qualities, direct 720p-class H.264/AAC MP4, fast `instagram_private` errors for private/followers-only share links, no false public-post login/removal errors, instant download start, universal H.264/AAC MP4 output, hardware/ultrafast conversion, QuickJS-ng 0.19.0, PornHub HLS fix, optional opt-in cookies, and separate 64-bit / 32-bit APKs. See [Release History](#16-release-history).
+> **Version 1.4.21** is the current release, fixing **missing high-bitrate YouTube 1080p streams**. On supported public YouTube videos, yt-dlp exposes an enhanced-bitrate 1080p stream (`616`, VP9, `format_note="Premium"`, reported ~4.33 Mbps) only through the HLS manifest. VidGrab previously skipped HLS entirely, so its best 1080p MP4 was the standard direct `137+140` H.264/AAC option (~106 MB, ~2.53 Mbps) while yt-dlnis could download the Premium stream. VidGrab now keeps the HLS manifest, preserves Premium as a separate **1080p Premium** option, labels it, uses the HLS URL's embedded `clen` byte count for a realistic estimated size (`~124 MB` shown; verified merged `616+140` file is 130,162,452 bytes, VP9 + AAC, 335.4 s), and selects `616+140` as the default Recommended / Best-quality MP4 (converted to universal H.264/AAC MP4 after download). The standard **1080p H.264 + AAC** option (`137+140`, ~106 MB, no video transcode) remains selectable, and duplicate HLS variants (`270`, an H.264 copy of `137`, and non-Premium VP9 `614`) are still dropped in favour of direct streams; WebM/MKV follow the same rules (`616+140` also appears in MKV, not WebM). HLS/DASH downloads now treat failed fragments as fatal (`skip_unavailable_fragments=False`) instead of silently skipping them, and prepared MP4 output is probed for missing audio or a truncated duration so an incomplete download cannot be marked Ready. Everything from v1.4.20 remains: the Dark → Light theme-switch shake fix, and everything from v1.4.19: coalesced animation-frame polling updates, cached active cards, on-demand expiry timer, lightweight startup health probes with “Starting the video service…”, static empty-state orb/skeleton shimmer, throttled native progress persistence, content-keyed ~0.9 s foreground notifications, 650 ms watcher polling, backed-off startup probes and cheaper WebView resume. Everything from v1.4.18 also remains: fast public Instagram fetch (~1.3–3 s live), all selectable DASH qualities, direct 720p-class H.264/AAC MP4, fast `instagram_private` errors for private/followers-only share links, no false public-post login/removal errors, instant download start, universal H.264/AAC MP4 output, hardware/ultrafast conversion, QuickJS-ng 0.19.0, PornHub HLS fix, optional opt-in cookies, and separate 64-bit / 32-bit APKs. See [Release History](#16-release-history).
 
 ---
 
@@ -103,7 +103,7 @@ Compatible streams are stream-copied (remuxed) without re-encoding. Full-range `
 
 **Instant download start and FFmpeg fast path:** yt-dlp starts downloading immediately (`Starting download…`) while the bundled FFmpeg payload finishes extracting in the background. FFmpeg is awaited lazily at the postprocessor hook (MP3 extraction/merge) or conversion fallback only. A pure-Python MP4 inspector (`sniff_universal_mp4`) verifies faststart H.264 8-bit 4:2:0 + AAC-LC (mono/stereo/silent) files and copies them into place without spawning ffprobe/FFmpeg at all.
 
-Format selection (`backend/app/formats.py`) is also speed-aware: when the best available source is above 1080p and a 1080p+ H.264 + AAC option exists, that compatible stream is preselected as **Recommended** because it needs no slow video transcode (the 4K/8K option remains **Best Quality** and selectable). On equal resolution/fps, codec preference is H.264 > VP9 > HEVC > AV1 so 4K/2K transcodes use faster-decoding VP9 over AV1 when both exist.
+Format selection (`backend/app/formats.py`) is also speed-aware: when the best available source is above 1080p and a 1080p+ H.264 + AAC option exists, that compatible stream is preselected as **Recommended** because it needs no slow video transcode (the 4K/8K option remains **Best Quality** and selectable). At exactly 1080p, a YouTube **1080p Premium** HLS option is preferred as Recommended / Best Quality (it is transcoded to H.264/AAC after download), while the standard 1080p H.264 + AAC option stays selectable with no video transcode. On equal resolution/fps without Premium, codec preference is H.264 > VP9 > HEVC > AV1 so 4K/2K transcodes use faster-decoding VP9 over AV1 when both exist.
 
 ### 2.5 Fast analysis, previews and caching
 
@@ -111,7 +111,7 @@ Format selection (`backend/app/formats.py`) is also speed-aware: when the best a
 - Preview is valid for **30 minutes** with a countdown and a **Refresh formats** action on expiry.
 - Repeated analyses of the same link are served from a **15-minute URL cache** (LRU, up to 512 entries) with a new preview ID and an `Instant` badge.
 - Concurrent analyses of the same link are de-duplicated (single-flight).
-- YouTube analysis skips unnecessary DASH/HLS manifest fetches. It tries the fast JS-less `visionos` client first; if YouTube asks for a sign-in/bot check or returns no formats, it automatically retries with yt-dlp's JS-enabled default clients (`tv_samsung` + `visionos`) using the bundled **QuickJS-ng 0.19.0** runtime, so public videos work without cookies.
+- YouTube analysis skips the duplicate DASH manifest and translated subtitles but keeps the HLS manifest, because YouTube exposes its enhanced-bitrate 1080p **Premium** stream (`616`, VP9) only through HLS. The catalog deduplicates by container + quality label + fps band, keeping **1080p Premium** separate from standard **1080p**; within a duplicate group a direct HTTPS stream wins over HLS (so the HLS `270` H.264 copy of direct `137` and HLS VP9 `614` are dropped), followed by codec compatibility and bitrate. The HLS URL's `clen` value is used as an approximate size when yt-dlp reports none, avoiding the inflated bitrate estimate (Premium `616` is shown as `~124 MB` instead of `~178 MB`). It tries the fast JS-less `visionos` client first; if YouTube asks for a sign-in/bot check or returns no formats, it automatically retries with yt-dlp's JS-enabled default clients (`tv_samsung` + `visionos`) using the bundled **QuickJS-ng 0.19.0** runtime, so public videos work without cookies.
 - Analyze socket timeout 12 s, 1 retry.
 - Public DNS answers used for URL validation are cached per host for **5 minutes** (LRU, 256 hosts); blocked/private answers are never cached.
 
@@ -248,8 +248,8 @@ VidGrab/
 ├── README.md                         # This document
 ├── README.v12.bak                    # Legacy README backup (historical)
 ├── .gitignore                        # Excludes build outputs, signing keys, secrets
-├── VidGrab-1.4.20-arm64-v8a.apk      # Signed 64-bit release APK (download/build output)
-├── VidGrab-1.4.20-armeabi-v7a.apk    # Signed 32-bit release APK for older phones
+├── VidGrab-1.4.21-arm64-v8a.apk      # Signed 64-bit release APK (download/build output)
+├── VidGrab-1.4.21-armeabi-v7a.apk    # Signed 32-bit release APK for older phones
 ├── android/
 │   ├── app/
 │   │   ├── build.gradle.kts          # App config, signing, Chaquopy setup
@@ -550,7 +550,7 @@ All settings are optional. Defaults below reflect `backend/app/config.py`; copy 
 
 - The embedded server always listens on `127.0.0.1:8000` and uses the built-in defaults. No server URL, API key or backend configuration UI is exposed in the app.
 - For development, a different backend URL can be baked in at build time with `-Pvidgrab.backendUrl=...` (see [Build from Source](#10-build-from-source)).
-- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.20`.
+- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.21`.
 
 ### 7.4 Optional cookies (own/authorized content only)
 
@@ -574,32 +574,32 @@ Never share or commit your cookies file. Only use it for content you own or are 
 
 ### 8.1 Release APK details
 
-VidGrab 1.4.20 is published as two signed APKs. Pick the one matching your phone's CPU architecture:
+VidGrab 1.4.21 is published as two signed APKs. Pick the one matching your phone's CPU architecture:
 
-- **`VidGrab-1.4.20-arm64-v8a.apk`** — 64-bit ARM (most phones from ~2016 onward).
-- **`VidGrab-1.4.20-armeabi-v7a.apk`** — 32-bit ARM (older phones running 32-bit Android, including Realme C11 variants).
+- **`VidGrab-1.4.21-arm64-v8a.apk`** — 64-bit ARM (most phones from ~2016 onward).
+- **`VidGrab-1.4.21-armeabi-v7a.apk`** — 32-bit ARM (older phones running 32-bit Android, including Realme C11 variants).
 
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
-| File | `VidGrab-1.4.20-arm64-v8a.apk` | `VidGrab-1.4.20-armeabi-v7a.apk` |
+| File | `VidGrab-1.4.21-arm64-v8a.apk` | `VidGrab-1.4.21-armeabi-v7a.apk` |
 | Size | **60,776,193 bytes** (~58.0 MiB) | **54,114,978 bytes** (~51.6 MiB) |
 | SHA-256 | `7f46950bbafccdeff5cdf327e817c6e20125030684e1eb4e146e286c87f4b3ec` | `c4c8c5c5c1c9452cd614f9ca76a78a65adebc65bfe2232c41a1320a044cae2d2` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
-| Version | `1.4.20` (`versionCode 27`) | `1.4.20` (`versionCode 27`) |
+| Version | `1.4.21` (`versionCode 28`) | `1.4.21` (`versionCode 28`) |
 | Min / Target SDK | 26 / 36 | 26 / 36 |
 | Signature | APK Signature Scheme v2 + v3 | APK Signature Scheme v2 + v3 |
 | Signing certificate SHA-256 | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` |
 
-The older generic asset name `VidGrab-1.4.20-release.apk` is kept as an alias of the 64-bit build for existing links.
+The older generic asset name `VidGrab-1.4.21-release.apk` is kept as an alias of the 64-bit build for existing links.
 
-Download the APKs from the [v1.4.20 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.20) or build them yourself. Verify the checksum before installing:
+Download the APKs from the [v1.4.21 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.21) or build them yourself. Verify the checksum before installing:
 
 ```bash
-sha256sum VidGrab-1.4.20-arm64-v8a.apk
+sha256sum VidGrab-1.4.21-arm64-v8a.apk
 # Expected: 7f46950bbafccdeff5cdf327e817c6e20125030684e1eb4e146e286c87f4b3ec
 
-sha256sum VidGrab-1.4.20-armeabi-v7a.apk
+sha256sum VidGrab-1.4.21-armeabi-v7a.apk
 # Expected: c4c8c5c5c1c9452cd614f9ca76a78a65adebc65bfe2232c41a1320a044cae2d2
 ```
 
@@ -614,9 +614,9 @@ An `.idsig` file from a build is not required for installation and can be ignore
 
 ### 8.3 Installation steps
 
-1. Copy the matching APK (64-bit or 32-bit) to the phone and tap it (or run `adb install -r VidGrab-1.4.20-armeabi-v7a.apk` on a 32-bit phone / `adb install -r VidGrab-1.4.20-arm64-v8a.apk` on a 64-bit phone). Allow "Install unknown apps" if prompted.
+1. Copy the matching APK (64-bit or 32-bit) to the phone and tap it (or run `adb install -r VidGrab-1.4.21-armeabi-v7a.apk` on a 32-bit phone / `adb install -r VidGrab-1.4.21-arm64-v8a.apk` on a 64-bit phone). Allow "Install unknown apps" if prompted.
 2. Open VidGrab. The first launch can take a few seconds while the WebView initializes and FFmpeg is extracted. The health pill shows "Starting server…" and then "Online".
-3. Confirm **Settings → About VidGrab** shows Version `1.4.20` and a connected server with FFmpeg ready.
+3. Confirm **Settings → About VidGrab** shows Version `1.4.21` and a connected server with FFmpeg ready.
 4. Paste or share a public video link, choose a format option, and tap **Download**. The file is saved to `Downloads/VidGrab/`.
 
 ### 8.4 Permissions
@@ -632,7 +632,7 @@ An `.idsig` file from a build is not required for installation and can be ignore
 The build environment has no adb, physical device or emulator. After installing, confirm:
 
 - [ ] The health pill reaches "Online" within a few seconds.
-- [ ] **Settings → About** shows Version `1.4.20`; there is no App updates card or updater option.
+- [ ] **Settings → About** shows Version `1.4.21`; there is no App updates card or updater option.
 - [ ] Each result option shows one **Download** button beside its numeric size; no External button exists anywhere.
 - [ ] Dark/Light theme switching is instant and the layout remains readable.
 - [ ] A public YouTube link analyzes and downloads without cookies (bundled QuickJS runtime enabled; health shows `js_runtimes_enabled: ["quickjs"]`).
@@ -691,11 +691,11 @@ Key toolchain versions (see `android/build.gradle.kts`, `android/app/build.gradl
 cd android
 # 64-bit build (default)
 ./gradlew clean :app:assembleRelease --console=plain
-cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.20-arm64-v8a.apk
+cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.21-arm64-v8a.apk
 
 # 32-bit build for old ARM phones (Realme C11 etc.)
 ./gradlew clean :app:assembleRelease -Pvidgrab.targetAbi=armeabi-v7a --console=plain
-cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.20-armeabi-v7a.apk
+cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.21-armeabi-v7a.apk
 # Output: app/build/outputs/apk/release/app-release.apk (+ .idsig)
 ```
 
@@ -735,7 +735,7 @@ cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.20-armeabi-v7a.a
   keyPassword=your-key-password
   ```
 
-- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.20 APK verifies with v2 + v3.
+- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.21 APK verifies with v2 + v3.
 - **Never commit** `keystore.properties`, `*.jks` / `*.keystore`, `.env`, cookies files or API keys. They are listed in `.gitignore`.
 - The repository's existing keystore is a development key for personal testing/sideloading. For a Play Store or long-term public release, generate your own keystore and keep it backed up securely.
 
@@ -763,7 +763,7 @@ Verification:
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/health
-# Expect version "1.4.20", embedded false (standalone), ffmpeg_available true, etc.
+# Expect version "1.4.21", embedded false (standalone), ffmpeg_available true, etc.
 ```
 
 API documentation page: `http://127.0.0.1:8000/docs`.
@@ -801,20 +801,20 @@ yt-dlp 2026.12.12 needs a supported JavaScript runtime to solve YouTube's JS cha
 ```bash
 cd backend
 .venv/bin/python -m pytest -q
-# 290 passed
+# 299 passed
 ```
 
 Test modules:
 
 | File | Coverage |
 |---|---|
-| `tests/test_api.py` | API contracts, analyze/download flow, pause/resume/cancel, retries/wake, restart persistence, cache/single-flight, gzip, auth, Instagram/PornHub fast paths, YouTube visionos-to-JS-client fallback, bundled QuickJS/hardware-encoder env detection, FFmpeg payload wrapper-lib pruning, progress smoothing |
-| `tests/test_formats.py` | Format catalog, option IDs, quality/size logic, fast H.264 default selection, VP9-over-AV1 tie-breaking, HTML5 direct-video/trailer handling |
+| `tests/test_api.py` | API contracts, analyze/download flow, pause/resume/cancel, retries/wake, fragment-failure option (`skip_unavailable_fragments=False`), truncated-output retry, restart persistence, cache/single-flight, gzip, auth, Instagram/PornHub fast paths, YouTube visionos-to-JS-client fallback, bundled QuickJS/hardware-encoder env detection, FFmpeg payload wrapper-lib pruning, progress smoothing |
+| `tests/test_formats.py` | Format catalog, option IDs, quality/size logic, YouTube 1080p Premium HLS retention/label/`clen` size/default/Best-quality and direct-stream dedup, fast H.264 default selection, VP9-over-AV1 tie-breaking, HTML5 direct-video/trailer handling |
 | `tests/test_formatting_security.py` | Text/format helpers, URL validation/SSRF rules, DNS cache, filename sanitization |
 | `tests/test_fast_http.py` | Parallel Range fetch correctness, one-byte size probing for missing `filesize`, sidecar resume, Range-ignored fallback, pause persistence, large-file chunking, downloader selection hook |
 | `tests/test_instagram.py` | Instagram URL parsing, embed/page/GraphQL parsers, DASH multi-quality manifest, oEmbed-only unavailable confirmation, Instagram error mapping, cache |
 | `tests/test_pornhub.py` | PornHub URL/parser, media resolution, cache, error handling |
-| `tests/test_tvcompat.py` | Universal MP4 stream checks, remux/transcode decisions, per-stream audio copy, ultrafast/CRF tuning, hardware encoder `-ndk_codec 1` bitrate ladder + fallback/resolution-aware caching, FFmpeg CPU priority, conversion progress parsing, cancellation |
+| `tests/test_tvcompat.py` | Universal MP4 stream checks, remux/transcode decisions, per-stream audio copy, ultrafast/CRF tuning, hardware encoder `-ndk_codec 1` bitrate ladder + fallback/resolution-aware caching, FFmpeg CPU priority, conversion progress parsing, cancellation, truncated/missing-audio/expected-duration validation (including missing ~5 s HLS segment detection) |
 
 Test/dev dependencies are in `backend/requirements-dev.txt`.
 
@@ -822,7 +822,7 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 
 - `node --check android/app/src/main/assets/www/js/app.js`
 - HTML checks: no duplicate IDs, no nested buttons.
-- CSS checks: balanced braces (at v1.4.20), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView); theme-switch rule suppresses only `transition` (never `animation`).
+- CSS checks: balanced braces (at v1.4.21), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView); theme-switch rule suppresses only `transition` (never `animation`).
 
 ### 11.3 Release verification (v1.4.20)
 
@@ -921,6 +921,18 @@ The software is provided "as is", without warranty of any kind, express or impli
 ---
 
 ## 16. Release History
+
+### v1.4.21 — `versionCode 28`
+- **YouTube 1080p Premium HLS quality fix:**
+  - YouTube publishes its enhanced-bitrate 1080p stream (`616`, VP9, `format_note="Premium"`, reported ~4.33 Mbps) only in the HLS manifest. Analysis previously skipped HLS (`skip=["dash","hls","translated_subs"]`), so the best 1080p MP4 was the standard direct `137+140` H.264/AAC stream (~106 MB, ~2.53 Mbps) while yt-dlnis could download the Premium stream.
+  - Analysis now keeps HLS (`skip=["dash","translated_subs"]`). Premium formats get their own dedup key and label (`1080p Premium`), so they are not dropped against the standard 1080p stream; duplicate HLS copies (`270` = direct H.264 `137`, non-Premium VP9 `614`) still lose to direct HTTPS. Premium appears as `616+140` in MP4 and MKV (not WebM) and is selected as Recommended / Best Quality MP4, with conversion to universal H.264/AAC MP4 after download. Standard `1080p` H.264 + AAC remains selectable without a video transcode.
+  - HLS URLs embed the true stream size (`clen`, e.g. 124,642,702 bytes for `616`). The catalog uses it as an approximate size instead of yt-dlp's inflated bitrate estimate, so Premium shows `~124 MB` rather than `~178 MB`. Verified live merged `616+140` output: 130,162,452 bytes, VP9 Profile 0 1920×1080 25 fps + AAC LC stereo, 335.389 s, converted to H.264/AAC MP4 (335.32 s video / 335.389 s audio) with `ftyp`/`moov` faststart.
+- **Download completeness hardening:**
+  - `skip_unavailable_fragments=False`: a permanently failed HLS/DASH segment is now fatal instead of letting yt-dlp silently skip it and mark a shorter, incomplete file ready. The job enters the existing transient retry/resume path with partial files preserved.
+  - Prepared remux/transcode MP4s are probed before delivery; missing audio or a duration shorter than the downloaded source/expected duration (tolerance `min(5 s, max(1 s, 1%))`, enough to catch one missing ~5 s HLS segment) raises a transient `download_failed` error instead of marking the job ready. Copy-mode downloads with the full probe also check expected duration.
+  - Added regression tests for Premium retention/label/size/default flags, `skip_unavailable_fragments=False`, truncated-output retry/resume, missing-audio and duration validation.
+- **Retained:** everything from v1.4.20 and v1.4.19 (theme-switch animation fix, smooth polling/startup, direct 720p H.264/AAC MP4, `instagram_private` fast-fail, instant download start, hardware/ultrafast conversion, QuickJS-ng, PornHub HLS fix, optional opt-in cookies, dual-ABI signed APKs).
+- **Tests:** 299 backend tests passed; JS syntax, HTML duplicate-ID and CSS brace checks passed; live YouTube Premium analysis + download + ffprobe conversion passed; CI release build succeeded; APK contents verified.
 
 ### v1.4.20 — `versionCode 27`
 - **Dark → Light theme-switch shake fix:**

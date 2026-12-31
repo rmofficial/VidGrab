@@ -215,6 +215,11 @@ def friendly_ytdlp_error(
             "format_unavailable",
             "No usable format was offered for this video by the platform.",
         )
+    if has("incomplete or truncated"):
+        return (
+            "download_failed",
+            "The downloaded video was incomplete. VidGrab will retry automatically; if it keeps happening, choose another quality or format.",
+        )
     if has("couldn't prepare this video", "universal playback", "doesn't contain a video track"):
         return (
             "ffmpeg_error",
@@ -342,6 +347,7 @@ _TRANSIENT_DOWNLOAD_NEEDLES = (
     "failed to download",
     "giving up after",
     "fragment",
+    "incomplete or truncated",
     "urlopen error",
     "ssl",
     "no route to host",

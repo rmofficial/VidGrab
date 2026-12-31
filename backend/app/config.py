@@ -53,7 +53,7 @@ def _env_int_clamped(name: str, default: int, minimum: int, maximum: int) -> int
 @dataclass
 class Settings:
     app_name: str = "VidGrab API"
-    version: str = "1.4.20"
+    version: str = "1.4.21"
     data_dir: Path = field(default_factory=lambda: BACKEND_ROOT / "data")
     api_key: str = ""
     cors_origins: list[str] = field(default_factory=lambda: ["*"])
@@ -117,11 +117,13 @@ class Settings:
             "retries": self.analyze_retries,
             "extractor_retries": 1,
             "nocheckcertificate": False,
-            # The format catalog only uses direct media streams. Skipping the
-            # extra DASH/HLS manifest fetch saves several round-trips per
-            # YouTube analysis and keeps the same video/audio qualities.
+            # Skip the duplicate DASH manifest and translated subtitles, but
+            # keep the HLS manifest: YouTube exposes its enhanced-bitrate
+            # 1080p "Premium" stream (format 616, VP9) only as HLS, and
+            # skipping HLS would hide that quality from the catalog. Direct
+            # HTTPS duplicates still win whenever quality/label matches.
             "extractor_args": {
-                "youtube": {"skip": ["dash", "hls", "translated_subs"]},
+                "youtube": {"skip": ["dash", "translated_subs"]},
             },
         }
         if self.cookies_file and self.cookies_file.is_file():

@@ -145,6 +145,7 @@ class OptionSpec:
     rank: tuple[float, ...] = field(default=(), repr=False, compare=False)
     video_codec: str = field(default="", repr=False, compare=False)
     audio_codec: str = field(default="", repr=False, compare=False)
+    premium: bool = field(default=False, repr=False, compare=False)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -200,6 +201,7 @@ class RawFormat:
     protocol: str = ""
     preview: bool = False
     quality_hint: str = ""
+    premium: bool = False
 
     @property
     def direct_download(self) -> float:
@@ -312,6 +314,32 @@ def _size_info(
                 kbps = FALLBACK_VIDEO_KBPS + (FALLBACK_AUDIO_KBPS if has_audio else 0.0)
     seconds = _duration_for_estimate(duration)
     return max(1, int(kbps * 125.0 * seconds)), True
+
+
+_URL_CLEN_RE = re.compile(r"(?:^|[/?&;])clen(?:=|%3D)(\d+)", re.IGNORECASE)
+
+
+def _clen_from_url(url: Any) -> int | None:
+    """Read the content length embedded in some HLS manifest URLs.
+
+    YouTube's HLS playlist URLs carry ``sgovp/clen%3D<bytes>%3Bdur...`` with
+    the real byte size of the underlying stream. yt-dlp only exposes an
+    inflated bitrate estimate for these formats (notably 1080p Premium), so
+    using ``clen`` as an approximate size produces a far more honest display
+    size without an extra network request.
+    """
+    if not isinstance(url, str) or not url:
+        return None
+    match = _URL_CLEN_RE.search(url)
+    if not match:
+        return None
+    try:
+        value = int(match.group(1))
+    except ValueError:
+        return None
+    if 0 < value <= 10**12:
+        return value
+    return None
 
 
 def _infer_height_from_url(url: Any) -> int | None:
@@ -434,6 +462,13 @@ def _normalize(
         size_fmt = fmt
         if width != _pos_int(fmt.get("width")) or height != _pos_int(fmt.get("height")):
             size_fmt = {**fmt, "width": width, "height": height}
+        if (
+            _pos_int(size_fmt.get("filesize")) is None
+            and _pos_int(size_fmt.get("filesize_approx")) is None
+        ):
+            clen = _clen_from_url(url)
+            if clen is not None:
+                size_fmt = {**size_fmt, "filesize_approx": clen}
         size_bytes, size_estimated = _size_info(
             size_fmt, duration, audio_only=audio_only, has_audio=has_audio
         )
@@ -464,6 +499,7 @@ def _normalize(
                 protocol=protocol,
                 preview=_is_preview_media_url(url),
                 quality_hint=quality_hint,
+                premium=note.strip().lower() == "premium",
             )
         )
     return normalized
@@ -499,7 +535,9 @@ def _quality_identity(fmt: RawFormat) -> tuple[int, int, str, str, str, str]:
                 resolution_text = f"{fmt.width}px"
             else:
                 resolution_text = f"{hint_px}p"
-            return hint_px, label, tier, resolution_text, "", f"hint:{hint_px}"
+            return hint_px, label, tier, resolution_text, "", (
+                f"hint:{hint_px}:premium" if fmt.premium else f"hint:{hint_px}"
+            )
     short = _short_side(fmt)
     if not short:
         # No pixel dimensions from the extractor: fall back to the platform's
@@ -518,7 +556,9 @@ def _quality_identity(fmt: RawFormat) -> tuple[int, int, str, str, str, str]:
         resolution_text = f"{fmt.width}px"
     else:
         resolution_text = ""
-    return quality_px, label, tier, resolution_text, "", f"px{quality_px}"
+    return quality_px, label, tier, resolution_text, "", (
+        f"px{quality_px}:premium" if fmt.premium else f"px{quality_px}"
+    )
 
 
 def _kbps_from_size(size_bytes: int | None, duration: float | None) -> float | None:
@@ -644,6 +684,8 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
         quality_px, q_label, tier_name, resolution_text, token, key_token = _quality_identity(fmt)
         if fmt.preview and q_label:
             q_label = f"{q_label} Trailer"
+        if fmt.premium and not q_label.endswith(" Premium"):
+            q_label = f"{q_label} Premium" if q_label else "Premium"
         band = fmt.fps_band
         fps_display = fmt.fps_display
         quality = f"{q_label}{band}" if band == 60 and quality_px > 0 else q_label
@@ -682,6 +724,7 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
             ),
             video_codec=fmt.vcodec,
             audio_codec=fmt.acodec,
+            premium=fmt.premium,
         )
         add_video((out_ext, key_token, band), spec)
 
@@ -689,6 +732,8 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
     if ffmpeg_available and video_only and audio_only:
         for fmt in video_only:
             quality_px, q_label, tier_name, resolution_text, token, key_token = _quality_identity(fmt)
+            if fmt.premium and not q_label.endswith(" Premium"):
+                q_label = f"{q_label} Premium" if q_label else "Premium"
             band = fmt.fps_band
             fps_display = fmt.fps_display
             quality = f"{q_label}{band}" if band == 60 and quality_px > 0 else q_label
@@ -766,6 +811,7 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
                     ),
                     video_codec=fmt.vcodec,
                     audio_codec=audio.acodec,
+                    premium=fmt.premium,
                 )
                 add_video((out_ext, key_token, band), spec)
 
@@ -918,9 +964,12 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
     #   the best resolution is 1440p/4K/8K, preselect the best compatible
     #   stream: it needs no slow video transcode at all and still looks great
     #   on phones and 1080p TVs. Higher-resolution options stay selectable.
-    # * Otherwise keep the highest resolution/fps, and on a quality tie prefer
-    #   the codec that converts fastest (H.264 > VP9 > HEVC > AV1) so a 4K/2K
-    #   transcode decodes much faster than AV1 when VP9 is available.
+    # * Otherwise keep the highest resolution/fps. At the same resolution/fps
+    #   a YouTube HLS-only "Premium" (enhanced-bitrate) stream is preferred so
+    #   the default matches the best publicly offered quality; otherwise on a
+    #   quality tie prefer the codec that converts fastest (H.264 > VP9 > HEVC
+    #   > AV1) so a 4K/2K transcode decodes much faster than AV1 when VP9 is
+    #   available.
     video_specs = [s for s in specs.values() if s.kind == "video"]
     default_pool = video_specs or list(specs.values())
     if video_specs:
@@ -956,6 +1005,7 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
             default_spec = min(
                 tied,
                 key=lambda s: (
+                    0 if s.premium else 1,
                     -(_video_codec_pref(s.video_codec) * 10 + _audio_codec_pref(s.audio_codec)),
                     0 if s.output_ext == "mp4" else 1,
                     int((FORMAT_META.get(s.output_ext) or {}).get("priority", 70)),
@@ -976,11 +1026,20 @@ def build_format_catalog(info: dict[str, Any], *, ffmpeg_available: bool = True)
     default_spec.recommended = True
     default_group = next(g for g in groups if g["id"] == default_spec.output_ext)
 
-    # Mark the highest-quality video option across all containers.
+    # Mark the highest-quality video option across all containers. A YouTube
+    # HLS-only "Premium" stream is genuinely higher quality than the standard
+    # stream at the same resolution/fps, even though yt-dlp reports only an
+    # inflated bitrate estimate for it.
     if video_specs:
         best = max(
             video_specs,
-            key=lambda s: (s.quality_px, s.fps_band, s.size_bytes or 0, s.bitrate_kbps or 0),
+            key=lambda s: (
+                s.quality_px,
+                s.fps_band,
+                1 if s.premium else 0,
+                s.size_bytes or 0,
+                s.bitrate_kbps or 0,
+            ),
         )
         best.best_quality = True
 

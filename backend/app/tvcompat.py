@@ -1026,6 +1026,38 @@ def hardware_encoder_supports_source(streams: MediaStreams) -> bool:
     return longest <= 4096
 
 
+def _validate_prepared_output(
+    ffprobe: str,
+    output: Path,
+    source_streams: MediaStreams,
+    *,
+    expected_duration: float | None = None,
+) -> MediaStreams:
+    """Verify the prepared MP4 has both streams and is not truncated."""
+    output_streams = probe_media(ffprobe, output)
+    if source_streams.audio_codec and not output_streams.audio_codec:
+        raise TvCompatError(
+            "The downloaded media is incomplete or truncated: the audio track is missing."
+        )
+    reference = source_streams.duration
+    if expected_duration and expected_duration > 0:
+        if reference is None or expected_duration > reference:
+            reference = float(expected_duration)
+    output_duration = output_streams.duration
+    if reference and output_duration:
+        if output_duration + _duration_tolerance(reference) < reference:
+            raise TvCompatError(
+                "The downloaded media is incomplete or truncated "
+                f"({output_duration:.1f}s of {reference:.1f}s expected)."
+            )
+    return output_streams
+
+
+def _duration_tolerance(reference: float) -> float:
+    """Allow container/rounding drift but catch a missing HLS segment (~5 s)."""
+    return min(5.0, max(1.0, reference * 0.01))
+
+
 def ensure_universal_mp4(
     settings: Any,
     source: Path,
@@ -1038,12 +1070,18 @@ def ensure_universal_mp4(
     ffmpeg_override: str | None = None,
     ffprobe_override: str | None = None,
     timeout: float | None = None,
+    expected_duration: float | None = None,
 ) -> str:
     """Make ``target`` a universal MP4 from ``source`` and return the mode used.
 
     Modes: ``copy`` (already compatible, moved into place), ``remux`` (stream
     copy with faststart) or ``transcode`` (H.264/AAC conversion of any
     incompatible stream). ``target`` must end in ``.mp4`` in normal use.
+
+    For remux/transcode paths the prepared output is probed before it replaces
+    ``target``: a missing audio track or a duration noticeably shorter than
+    the downloaded source / ``expected_duration`` is treated as an incomplete
+    download instead of being marked ready.
     """
     source = Path(source)
     target = Path(target)
@@ -1093,6 +1131,12 @@ def ensure_universal_mp4(
             raise TvCompatCancelled()
         if pause_event is not None and pause_event.is_set():
             raise TvCompatPaused()
+        if expected_duration and expected_duration > 0 and streams.duration:
+            if streams.duration + _duration_tolerance(expected_duration) < expected_duration:
+                raise TvCompatError(
+                    "The downloaded media is incomplete or truncated "
+                    f"({streams.duration:.1f}s of {expected_duration:.1f}s expected)."
+                )
         if on_mode:
             on_mode("copy")
         if source.resolve() != target.resolve():
@@ -1261,6 +1305,12 @@ def ensure_universal_mp4(
         if not succeeded:
             detail = last_detail or (f"exit {last_code}" if last_code is not None else "conversion failed")
             raise TvCompatError(f"FFmpeg couldn't prepare this video for playback: {detail}")
+        _validate_prepared_output(
+            ffprobe,
+            temp_output,
+            streams,
+            expected_duration=expected_duration,
+        )
         if target.exists():
             target.unlink()
         os.replace(temp_output, target)

@@ -22,6 +22,7 @@ def _fmt(
     filesize_approx=None,
     protocol="https",
     note=None,
+    url=None,
 ):
     data = {
         "format_id": format_id,
@@ -41,6 +42,8 @@ def _fmt(
         data["filesize_approx"] = filesize_approx
     if note is not None:
         data["format_note"] = note
+    if url is not None:
+        data["url"] = url
     return data
 
 
@@ -526,3 +529,101 @@ def test_html5_media_embed_direct_video_is_offered_with_inferred_quality():
     regular_option = _group(regular_catalog, "mp4")["options"][0]
     assert regular_option["quality_label"] == "1080p"
     assert regular_catalog.specs[regular_option["id"]].note == "Video + Audio"
+
+
+def youtube_premium_info():
+    """YouTube-like info with HLS-only 1080p Premium plus direct H.264."""
+    return {
+        "title": "Premium vs standard",
+        "duration": 335,
+        "formats": [
+            _fmt("137", "mp4", vcodec="avc1.640028", height=1080, width=1920, fps=25, tbr=2525.177, filesize=105_842_795, note="1080p"),
+            # HLS AVC duplicate of 137 with an inflated bitrate: must be dropped.
+            _fmt("270", "mp4", vcodec="avc1.640028", height=1080, width=1920, fps=25, tbr=4798.055, protocol="m3u8_native"),
+            # HLS VP9 standard stream: deduped in favour of direct H.264 137.
+            _fmt("614", "mp4", vcodec="vp09.00.40.08", height=1080, width=1920, fps=25, tbr=2809.857, protocol="m3u8_native"),
+            # HLS-only enhanced-bitrate stream (yt-dlp format_note="Premium").
+            _fmt(
+                "616",
+                "mp4",
+                vcodec="vp09.00.40.08",
+                height=1080,
+                width=1920,
+                fps=25,
+                tbr=4330.954,
+                protocol="m3u8_native",
+                note="Premium",
+                url="https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/616/sgovp/clen%3D124642702%3Bdur%3D335.320/file/index.m3u8",
+            ),
+            _fmt("248", "webm", vcodec="vp9", height=1080, width=1920, fps=25, tbr=1553.822, filesize=65_128_474, note="1080p"),
+            _fmt("140", "m4a", acodec="mp4a.40.2", abr=129.49, tbr=129.49, filesize=5_428_699),
+            _fmt("251", "webm", acodec="opus", abr=114.786, tbr=114.786, filesize=4_811_563),
+        ],
+    }
+
+
+def test_youtube_premium_hls_stream_is_retained_labelled_and_default():
+    info = youtube_premium_info()
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+
+    mp4 = _group(catalog, "mp4")
+    assert [o["quality"] for o in mp4["options"]] == ["1080p Premium", "1080p"]
+    premium_option, standard_option = mp4["options"]
+    premium_spec = catalog.specs[premium_option["id"]]
+    standard_spec = catalog.specs[standard_option["id"]]
+
+    # Premium is kept as its own option and paired with AAC for clean MP4 output.
+    assert premium_option["quality_label"] == "1080p Premium"
+    assert premium_option["codec_text"] == "VP9 + AAC"
+    assert premium_option["source"] == "merged"
+    assert premium_option["needs_ffmpeg"] is True
+    # The HLS URL's clen is used as an approximate size instead of the
+    # inflated yt-dlp bitrate estimate.
+    assert premium_option["size_bytes"] == 124_642_702 + 5_428_699
+    assert premium_option["size_is_estimate"] is True
+    assert premium_option["size_text"] == "~124 MB"
+    assert premium_spec.premium is True
+    assert premium_spec.format_selector == "616+140"
+
+    # Standard direct H.264 remains selectable and chrome-free (no HLS 270/614).
+    assert standard_option["quality_label"] == "1080p"
+    assert standard_option["codec_text"] == "H.264 + AAC"
+    assert standard_spec.premium is False
+    assert standard_spec.format_selector == "137+140"
+    assert all(catalog.specs[o["id"]].format_selector not in {"270+140", "614+140"} for o in mp4["options"])
+
+    # WebM has no Premium (616 is an MP4 stream); MKV keeps it too.
+    webm = _group(catalog, "webm")
+    assert "1080p Premium" not in [o["quality"] for o in webm["options"]]
+    mkv_premium = next(o for o in _group(catalog, "mkv")["options"] if o["quality"] == "1080p Premium")
+    assert catalog.specs[mkv_premium["id"]].format_selector == "616+140"
+
+    # Premium is Recommended (default) and Best quality; H.264 stays available.
+    default = catalog.specs[catalog.default_option_id]
+    assert catalog.default_format == "mp4"
+    assert default.quality == "1080p Premium"
+    assert default.format_selector == "616+140"
+    assert default.recommended is True
+    all_options = [o for g in catalog.groups for o in g["options"]]
+    assert sum(1 for o in all_options if o["recommended"]) == 1
+    best = [o for o in all_options if o["best_quality"]]
+    assert len(best) == 1
+    assert best[0]["quality"] == "1080p Premium"
+    assert catalog.specs[best[0]["id"]].format_selector == "616+140"
+    assert standard_option["recommended"] is False
+
+
+def test_premium_note_is_case_insensitive_and_does_not_duplicate_label():
+    info = {
+        "title": "Premium label",
+        "duration": 60,
+        "formats": [
+            _fmt("616", "mp4", vcodec="vp09.00.40.08", height=1080, width=1920, fps=30, tbr=4000, protocol="m3u8_native", note="premium"),
+            _fmt("140", "m4a", acodec="mp4a.40.2", abr=128, filesize=960_000),
+        ],
+    }
+    catalog = build_format_catalog(info, ffmpeg_available=True)
+    option = _group(catalog, "mp4")["options"][0]
+    assert option["quality"] == "1080p Premium"
+    assert option["quality_label"] == "1080p Premium"
+    assert catalog.specs[option["id"]].premium is True

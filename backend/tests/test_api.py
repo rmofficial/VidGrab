@@ -509,6 +509,61 @@ def test_video_download_always_delivers_universal_mp4(tmp_path, monkeypatch):
             assert response.content == _VIDEO_BYTES
 
 
+def test_incomplete_conversion_retries_and_keeps_downloaded_source(tmp_path, monkeypatch):
+    from app.tvcompat import TvCompatError
+
+    calls = {"count": 0}
+    preserved = {"source": False, "expected": None}
+
+    def flaky_convert(settings, source, target, **kwargs):
+        calls["count"] += 1
+        source = Path(source)
+        target = Path(target)
+        preserved["source"] = source.is_file()
+        preserved["expected"] = kwargs.get("expected_duration")
+        if calls["count"] == 1:
+            raise TvCompatError(
+                "The downloaded media is incomplete or truncated "
+                "(3.0s of 100.0s expected)."
+            )
+        if kwargs.get("on_mode"):
+            kwargs["on_mode"]("transcode")
+        if source.resolve() != target.resolve():
+            if target.exists():
+                target.unlink()
+            source.replace(target)
+        return "transcode"
+
+    with make_client(tmp_path, monkeypatch) as (client, _app):
+        monkeypatch.setattr("app.jobs.tvcompat.ensure_universal_mp4", flaky_convert)
+        analysis = _analyze(client)
+        option = _find_option(analysis, "mp4", "720p")
+        r = client.post(
+            "/api/v1/download",
+            json={"analysis_id": analysis["analysis_id"], "option_id": option["id"]},
+        )
+        assert r.status_code == 200, r.text
+        job = _wait_for_job(client, r.json()["job_id"])
+        assert job["status"] == "ready", job
+        assert job["retry_count"] == 1
+        assert calls["count"] == 2
+        assert preserved["source"] is True
+        assert preserved["expected"] == 100.0
+        assert client.get(job["file_url"]).content == _VIDEO_BYTES
+
+
+def test_incomplete_conversion_error_is_transient_download_failure():
+    from app.errors import friendly_ytdlp_error, is_transient_download_error
+
+    exc = Exception(
+        "The downloaded media is incomplete or truncated (3.0s of 100.0s expected)."
+    )
+    code, message = friendly_ytdlp_error(exc, during_download=True)
+    assert code == "download_failed"
+    assert "incomplete" in message.lower()
+    assert is_transient_download_error(exc, code) is True
+
+
 def test_video_conversion_failure_reports_playback_error(tmp_path, monkeypatch):
     from app.tvcompat import TvCompatError
 
@@ -889,7 +944,7 @@ def test_analysis_expires_and_asks_for_refresh(tmp_path, monkeypatch):
 def test_health_reports_analysis_cache_setting(tmp_path, monkeypatch):
     with make_client(tmp_path, monkeypatch) as (client, _app):
         data = client.get("/api/v1/health").json()
-        assert data["version"] == "1.4.20"
+        assert data["version"] == "1.4.21"
         assert data["analysis_cache_seconds"] == 900
         assert data["analysis_cache_max_entries"] == 512
 
@@ -1019,7 +1074,7 @@ def test_json_responses_use_gzip_but_file_downloads_do_not(tmp_path, monkeypatch
 # ------------------------------------------------------------ speed & large files
 def test_settings_defaults_favor_fast_metadata_and_large_downloads(tmp_path):
     settings = Settings(data_dir=tmp_path / "data")
-    assert settings.version == "1.4.20"
+    assert settings.version == "1.4.21"
     assert settings.analysis_cache_seconds == 900
     assert settings.analysis_cache_max_entries == 512
     assert settings.analyze_socket_timeout == 12
@@ -1054,6 +1109,7 @@ def test_download_options_use_parallel_fragments_large_chunks_and_original_strea
         assert opts["vidgrab_parallel_connections"] == 16
         assert opts["retries"] == 3
         assert opts["fragment_retries"] == 3
+        assert opts["skip_unavailable_fragments"] is False
         assert opts["continuedl"] is True
         # Original video + audio streams are merged without re-encoding.
         assert opts["format"] == "137+140"
@@ -1162,7 +1218,7 @@ def test_settings_enable_configured_quickjs_runtime(monkeypatch, tmp_path):
     assert settings.js_runtimes == {"quickjs": {"path": str(qjs)}}
     opts = settings.yt_dlp_common_options()
     assert opts["js_runtimes"] == {"quickjs": {"path": str(qjs)}}
-    assert opts["extractor_args"]["youtube"]["skip"] == ["dash", "hls", "translated_subs"]
+    assert opts["extractor_args"]["youtube"]["skip"] == ["dash", "translated_subs"]
 
 
 def test_settings_auto_detects_quickjs_from_env_path(monkeypatch, tmp_path):
@@ -1320,14 +1376,14 @@ def test_youtube_fast_visionos_options_does_not_mutate_base():
 
     base = {
         "extractor_args": {
-            "youtube": {"skip": ["dash", "hls", "translated_subs"]},
+            "youtube": {"skip": ["dash", "translated_subs"]},
             "generic": {"impersonate": True},
         },
         "js_runtimes": {"quickjs": {"path": "/fake/libqjs-bin.so"}},
     }
     fast = youtube.fast_visionos_options(base)
     assert fast["extractor_args"]["youtube"]["player_client"] == ["visionos"]
-    assert fast["extractor_args"]["youtube"]["skip"] == ["dash", "hls", "translated_subs"]
+    assert fast["extractor_args"]["youtube"]["skip"] == ["dash", "translated_subs"]
     assert fast["extractor_args"]["generic"] == {"impersonate": True}
     assert fast["js_runtimes"] == {"quickjs": {"path": "/fake/libqjs-bin.so"}}
     assert "player_client" not in base["extractor_args"]["youtube"]
