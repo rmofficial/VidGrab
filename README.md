@@ -582,8 +582,8 @@ VidGrab 1.4.21 is published as two signed APKs. Pick the one matching your phone
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
 | File | `VidGrab-1.4.21-arm64-v8a.apk` | `VidGrab-1.4.21-armeabi-v7a.apk` |
-| Size | **60,776,193 bytes** (~58.0 MiB) | **54,114,978 bytes** (~51.6 MiB) |
-| SHA-256 | `7f46950bbafccdeff5cdf327e817c6e20125030684e1eb4e146e286c87f4b3ec` | `c4c8c5c5c1c9452cd614f9ca76a78a65adebc65bfe2232c41a1320a044cae2d2` |
+| Size | **60,777,663 bytes** (~58.0 MiB) | **54,116,039 bytes** (~51.6 MiB) |
+| SHA-256 | `c97c352d62b09c5c7dcdd008233744d4f4c436199cba7ea438a73a13cf8f47e4` | `ee9fade520bff752f85caaf750c5516032ec65c2367beb7f00c713ee2652550d` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
 | Version | `1.4.21` (`versionCode 28`) | `1.4.21` (`versionCode 28`) |
@@ -597,10 +597,10 @@ Download the APKs from the [v1.4.21 GitHub Release](https://github.com/rmofficia
 
 ```bash
 sha256sum VidGrab-1.4.21-arm64-v8a.apk
-# Expected: 7f46950bbafccdeff5cdf327e817c6e20125030684e1eb4e146e286c87f4b3ec
+# Expected: c97c352d62b09c5c7dcdd008233744d4f4c436199cba7ea438a73a13cf8f47e4
 
 sha256sum VidGrab-1.4.21-armeabi-v7a.apk
-# Expected: c4c8c5c5c1c9452cd614f9ca76a78a65adebc65bfe2232c41a1320a044cae2d2
+# Expected: ee9fade520bff752f85caaf750c5516032ec65c2367beb7f00c713ee2652550d
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -824,15 +824,16 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 - HTML checks: no duplicate IDs, no nested buttons.
 - CSS checks: balanced braces (at v1.4.21), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView); theme-switch rule suppresses only `transition` (never `animation`).
 
-### 11.3 Release verification (v1.4.20)
+### 11.3 Release verification (v1.4.21)
 
-- Release build: GitHub Actions `release-build.yml` run `52893549526` → **success** (commit `e7a9102`).
+- Release build: GitHub Actions `release-build.yml` run `52903218393` → **success** (commit `3de4732`).
 - `apksigner verify`: signed with certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` (v2 + v3 schemes enabled).
-- Built two signed APKs: `VidGrab-1.4.20-arm64-v8a.apk` (60,776,193 bytes, SHA-256 `7f46950bbafccdeff5cdf327e817c6e20125030684e1eb4e146e286c87f4b3ec`) and `VidGrab-1.4.20-armeabi-v7a.apk` (54,114,978 bytes, SHA-256 `c4c8c5c5c1c9452cd614f9ca76a78a65adebc65bfe2232c41a1320a044cae2d2`).
-- Package metadata for both: `versionCode 27`, `versionName 1.4.20`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
-- Workflow and local APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.20`, versionCode 27, and the bundled frontend contains the theme-switch fix (the `html.theme-switching` rule has `transition: none !important` with no `animation: none`), while retaining the v1.4.19 smoothness, v1.4.18 Instagram and conversion fixes.
-- Backend tests: **290 passed**. Frontend JS syntax, HTML duplicate-ID and CSS brace checks passed. Theme-switch rule verified to suppress only transitions.
-- Previous v1.4.19 release was verified in run `52888943059` (commit `9018bf9`); v1.4.18 in run `52496178596` (commit `378869d`).
+- Built two signed APKs: `VidGrab-1.4.21-arm64-v8a.apk` (60,777,663 bytes, SHA-256 `c97c352d62b09c5c7dcdd008233744d4f4c436199cba7ea438a73a13cf8f47e4`) and `VidGrab-1.4.21-armeabi-v7a.apk` (54,116,039 bytes, SHA-256 `ee9fade520bff752f85caaf750c5516032ec65c2367beb7f00c713ee2652550d`); `VidGrab-1.4.21-release.apk` aliases the 64-bit build.
+- Package metadata for both: `versionCode 28`, `versionName 1.4.21`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
+- Workflow and local APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.21`, versionCode 28, and the bundled frontend/backend contain the YouTube Premium HLS (`skip=["dash","translated_subs"]`, `premium`, `_clen_from_url`) and completeness (`skip_unavailable_fragments=False`, duration validation) changes plus the v1.4.20 theme-switch rule (`transition: none !important` with no `animation: none`).
+- Backend tests: **299 passed**. Frontend JS syntax, HTML duplicate-ID/nested-button, CSS brace/backdrop/theme-rule checks passed.
+- Live YouTube Premium verification (`https://www.youtube.com/watch?v=5w85_aCzf0o`): catalog shows MP4 `1080p Premium` (`616+140`, VP9 + AAC, `~124 MB`, Recommended + Best quality) and `1080p` (`137+140`, H.264 + AAC, 106 MB); merged source is 130,162,452 bytes, VP9 Profile 0 1920×1080 25 fps + AAC LC stereo, 335.389 s; final delivered H.264 Constrained Baseline 1920×1080 25 fps + AAC LC stereo MP4 is 331,873,200 bytes, 335.389 s, with `ftyp`/`moov` faststart.
+- Previous v1.4.20 release was verified in run `52893549526` (commit `e7a9102`); v1.4.19 in run `52888943059` (commit `9018bf9`); v1.4.18 in run `52496178596` (commit `378869d`).
 
 ### 11.4 Not verified in the build environment
 
