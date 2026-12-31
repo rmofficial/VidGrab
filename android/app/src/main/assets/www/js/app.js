@@ -156,8 +156,8 @@
   // ------------------------------------------------------------- native bridge
   let appInfo = {
     name: 'VidGrab',
-    version: '1.4.19',
-    versionCode: 26,
+    version: '1.4.20',
+    versionCode: 27,
     defaultBackendUrl: FALLBACK_BACKEND,
     downloadsFolder: 'Downloads/VidGrab',
   };
@@ -606,7 +606,7 @@
     const root = document.documentElement;
     const changed = root.dataset.theme !== theme;
     if (changed) {
-      // Suppress CSS transitions/animations for this one style flush so the
+      // Suppress CSS transitions for this one style flush so the
       // whole page switches theme instantly instead of animating hundreds of
       // cards, buttons and gradients at once.
       const seq = ++themeSwitchSeq;
@@ -3558,7 +3558,7 @@
 
   function updateAboutInfo() {
     if (els.aboutVersion) {
-      const version = appInfo.version || '1.4.19';
+      const version = appInfo.version || '1.4.20';
       els.aboutVersion.textContent = 'Version ' + version + (native.available ? '' : ' · web preview');
     }
   }

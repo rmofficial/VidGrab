@@ -50,8 +50,8 @@ android {
         applicationId = "com.vidgrab.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.4.19"
+        versionCode = 27
+        versionName = "1.4.20"
 
         buildConfigField("String", "DEFAULT_BACKEND_URL", "\"${backendUrl.replace("\"", "\\\"")}\"")
         buildConfigField("String", "TARGET_ABI", "\"$targetAbi\"")

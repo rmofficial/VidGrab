@@ -4503,12 +4503,16 @@ html[data-theme="light"] .quick-pick.is-active {
 
 /* Theme switching flips CSS variables across the whole page. Disabling
    transitions for that single frame stops every card/button from animating
-   its background/colour in parallel (the main source of the 1–2s freeze). */
+   its background/colour in parallel (the main source of the 1–2s freeze).
+   Only transitions are suppressed here: forcing `animation: none` finishes
+   and restarts entrance animations (`fadeUp` on `.view`, cards, notices),
+   which made the whole page jump/fade on every theme switch. Continuous
+   animations (spinner, pulse, progress shimmer) also keep running smoothly
+   instead of snapping back to their first keyframe. */
 html.theme-switching *,
 html.theme-switching *::before,
 html.theme-switching *::after {
   transition: none !important;
-  animation: none !important;
 }
 
 /* Repeated controls animate only cheap composited/paint properties (opacity,
