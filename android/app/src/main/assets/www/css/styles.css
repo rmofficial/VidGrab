@@ -3441,6 +3441,14 @@ body::after {
   animation: none;
 }
 
+/* The empty-state orb and loading skeleton shimmer used to animate forever /
+   repaint every frame. Static gradients look the same at rest and keep the
+   UI thread free while the user scrolls or waits for an analysis. */
+.empty-orb,
+.shimmer {
+  animation: none;
+}
+
 /* Instant tap response: remove the double-tap-zoom delay and stop accidental
    text selection on controls while keeping inputs fully selectable. */
 button,

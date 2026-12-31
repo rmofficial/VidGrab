@@ -595,7 +595,7 @@ def run_server(
                 and not getattr(server, "should_exit", False)
                 and time.monotonic() < deadline
             ):
-                time.sleep(0.02)
+                time.sleep(0.05)
             if not getattr(server, "started", False):
                 return
             # Start FFmpeg extraction off the startup path, then warm yt-dlp.

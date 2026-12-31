@@ -4,6 +4,29 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Shared single background thread used to flush throttled progress-only
+ * writes. Serializing the full task list on every 400 ms progress tick made
+ * downloads compete with the UI thread for SharedPreferences/disk time; now
+ * progress is persisted at most once per interval while structural/status
+ * changes still write immediately.
+ */
+private object StoreFlushScheduler {
+    private val executor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "vidgrab-store-flush").apply { isDaemon = true }
+    }
+
+    fun schedule(delayMs: Long, task: () -> Unit) {
+        try {
+            executor.schedule(task, delayMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            task()
+        }
+    }
+}
 
 /**
  * Persisted state for downloads handled by [DownloadService].
@@ -107,10 +130,14 @@ object DownloadStore {
     private const val KEY_TASKS = "tasks_v1"
     private const val KEY_NEXT_ID = "next_id"
     private const val MAX_TASKS = 80
+    private const val PROGRESS_PERSIST_INTERVAL_MS = 1200L
     private val TERMINAL = setOf("completed", "failed", "cancelled")
 
     private val lock = Any()
     private var loadedFor: Context? = null
+    private var dirty = false
+    private var flushScheduled = false
+    private var lastPersistAt = 0L
     private val tasks = LinkedHashMap<Long, NativeDownload>()
     // Kept far away from Android DownloadManager ids so legacy history entries
     // (created before v1.3) never collide with the in-app download engine.
@@ -162,7 +189,39 @@ object DownloadStore {
                 .putString(KEY_TASKS, array.toString())
                 .putLong(KEY_NEXT_ID, nextId)
                 .apply()
+            dirty = false
+            lastPersistAt = System.currentTimeMillis()
         } catch (_: Exception) {
+        }
+    }
+
+    private fun persistProgressLocked(context: Context) {
+        dirty = true
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastPersistAt
+        if (elapsed >= PROGRESS_PERSIST_INTERVAL_MS) {
+            persistLockedLocked(context)
+            return
+        }
+        if (flushScheduled) return
+        flushScheduled = true
+        StoreFlushScheduler.schedule(PROGRESS_PERSIST_INTERVAL_MS - elapsed) {
+            synchronized(lock) {
+                flushScheduled = false
+                val app = loadedFor ?: return@synchronized
+                if (dirty) persistLockedLocked(app)
+            }
+        }
+    }
+
+    /** Write any throttled progress immediately (service shutdown etc.). */
+    fun flush(context: Context) {
+        synchronized(lock) {
+            ensureLoadedLocked(context)
+            if (dirty || flushScheduled) {
+                flushScheduled = false
+                persistLockedLocked(context)
+            }
         }
     }
 
@@ -278,8 +337,33 @@ object DownloadStore {
         synchronized(lock) {
             ensureLoadedLocked(context)
             val task = tasks[id] ?: return null
+            val beforeStatus = task.status
+            val beforeError = task.error
+            val beforeRetrying = task.retrying
+            val beforeRetryCount = task.retryCount
+            val beforeAutoPaused = task.autoPaused
+            val beforeComplete = task.complete
+            val beforeContentUri = task.contentUri
+            val beforeLocalPath = task.localPath
+            val beforeFinalName = task.finalName
+            val beforeFileName = task.fileName
+            val beforeFileUrl = task.fileUrl
+            val beforeApiKey = task.apiKey
             mutate(task)
-            persistLockedLocked(context)
+            val critical = task.status != beforeStatus ||
+                task.error != beforeError ||
+                task.retrying != beforeRetrying ||
+                task.retryCount != beforeRetryCount ||
+                task.autoPaused != beforeAutoPaused ||
+                task.complete != beforeComplete ||
+                task.contentUri != beforeContentUri ||
+                task.localPath != beforeLocalPath ||
+                task.finalName != beforeFinalName ||
+                task.fileName != beforeFileName ||
+                task.fileUrl != beforeFileUrl ||
+                task.apiKey != beforeApiKey
+            if (critical) persistLockedLocked(context)
+            else persistProgressLocked(context)
             return task.snapshot()
         }
     }
@@ -339,9 +423,13 @@ data class WatchJob(
 object WatchStore {
     private const val KEY_WATCHES = "watches_v1"
     private const val MAX_WATCHES = 24
+    private const val PROGRESS_PERSIST_INTERVAL_MS = 1500L
 
     private val lock = Any()
     private var loadedFor: Context? = null
+    private var dirty = false
+    private var flushScheduled = false
+    private var lastPersistAt = 0L
     private val watches = LinkedHashMap<String, WatchJob>()
 
     private fun prefs(context: Context) =
@@ -376,7 +464,38 @@ object WatchStore {
             val array = JSONArray()
             for (item in watches.values) array.put(item.toJson())
             prefs(context).edit().putString(KEY_WATCHES, array.toString()).apply()
+            dirty = false
+            lastPersistAt = System.currentTimeMillis()
         } catch (_: Exception) {
+        }
+    }
+
+    private fun persistProgressLocked(context: Context) {
+        dirty = true
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastPersistAt
+        if (elapsed >= PROGRESS_PERSIST_INTERVAL_MS) {
+            persistLocked(context)
+            return
+        }
+        if (flushScheduled) return
+        flushScheduled = true
+        StoreFlushScheduler.schedule(PROGRESS_PERSIST_INTERVAL_MS - elapsed) {
+            synchronized(lock) {
+                flushScheduled = false
+                val app = loadedFor ?: return@synchronized
+                if (dirty) persistLocked(app)
+            }
+        }
+    }
+
+    fun flush(context: Context) {
+        synchronized(lock) {
+            ensureLoadedLocked(context)
+            if (dirty || flushScheduled) {
+                flushScheduled = false
+                persistLocked(context)
+            }
         }
     }
 
@@ -430,8 +549,19 @@ object WatchStore {
         synchronized(lock) {
             ensureLoadedLocked(context)
             val item = watches[jobId] ?: return null
+            val beforePaused = item.paused
+            val beforeAutoPaused = item.autoPaused
+            val beforeTitle = item.title
+            val beforeBaseUrl = item.baseUrl
+            val beforeApiKey = item.apiKey
             mutate(item)
-            persistLocked(context)
+            val critical = item.paused != beforePaused ||
+                item.autoPaused != beforeAutoPaused ||
+                item.title != beforeTitle ||
+                item.baseUrl != beforeBaseUrl ||
+                item.apiKey != beforeApiKey
+            if (critical) persistLocked(context)
+            else persistProgressLocked(context)
             return item.snapshot()
         }
     }

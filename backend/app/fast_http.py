@@ -51,7 +51,10 @@ _MAX_CHUNKS = 128
 _MAX_CONNECTIONS = 32
 _READ_BLOCK_BYTES = 256 * 1024
 _PROGRESS_INTERVAL_SECONDS = 0.2
-_PERSIST_INTERVAL_SECONDS = 0.4
+# Sidecar rewrites are tiny atomic file writes but doing them 2.5x/second per
+# download adds up on a phone; 1s keeps resume accurate while cutting disk I/O.
+_PERSIST_INTERVAL_SECONDS = 1.0
+_LOOP_SLEEP_SECONDS = 0.1
 _SIDECAR_SUFFIX = ".segments"
 
 
@@ -442,7 +445,7 @@ class HttpFD(_OriginalHttpFD):
                 if now - last_persist >= _PERSIST_INTERVAL_SECONDS:
                     self._persist_sidecar(sidecar, total, chunks)
                     last_persist = now
-                time.sleep(0.05)
+                time.sleep(_LOOP_SLEEP_SECONDS)
         except BaseException as exc:  # pause/cancel hooks raise from the loop above
             hook_exc = exc
             stop_event.set()

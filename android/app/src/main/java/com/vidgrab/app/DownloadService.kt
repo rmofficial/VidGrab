@@ -92,6 +92,9 @@ class DownloadService : Service() {
 
     @Volatile
     private var lastNotificationAt = 0L
+    @Volatile
+    private var lastNotificationKey = ""
+    private val notificationLock = Any()
 
     override fun onCreate() {
         super.onCreate()
@@ -223,6 +226,11 @@ class DownloadService : Service() {
         watchers.clear()
         for (task in DownloadStore.list(this)) {
             if (task.status == "cancelled") deleteTempFile(this, task.id)
+        }
+        try {
+            DownloadStore.flush(this)
+            WatchStore.flush(this)
+        } catch (_: Exception) {
         }
         try {
             executor.shutdownNow()
@@ -435,11 +443,47 @@ class DownloadService : Service() {
         }
     }
 
+    private fun notificationKey(): String {
+        val active = activeTasks()
+        val watchCount = watchers.size
+        if (active.isNotEmpty()) {
+            val sb = StringBuilder("a").append(active.size).append(":").append(watchCount)
+            for (task in active) {
+                sb.append('|').append(task.id)
+                    .append(':').append(task.status)
+                    .append(':').append(task.downloadedBytes)
+                    .append(':').append(task.totalBytes)
+                    .append(':').append(task.retrying)
+                    .append(':').append(task.autoPaused)
+                    .append(':').append(task.finalName ?: task.fileName)
+            }
+            return sb.toString()
+        }
+        val watchItems = watchers.keys.sorted().mapNotNull { WatchStore.get(this, it) }
+        if (watchItems.isNotEmpty()) {
+            val sb = StringBuilder("w").append(watchItems.size)
+            for (item in watchItems) {
+                sb.append('|').append(item.jobId)
+                    .append(':').append(item.progress.coerceIn(0.0, 100.0).toInt())
+                    .append(':').append(item.title.orEmpty().take(32))
+            }
+            return sb.toString()
+        }
+        return "empty"
+    }
+
     private fun refreshNotification(force: Boolean) {
         if (shuttingDown || !inForeground) return
-        val now = System.currentTimeMillis()
-        if (!force && now - lastNotificationAt < 350L) return
-        lastNotificationAt = now
+        val shouldPost = synchronized(notificationLock) {
+            val now = System.currentTimeMillis()
+            if (!force && now - lastNotificationAt < 900L) return@synchronized false
+            val key = notificationKey()
+            if (!force && key == lastNotificationKey) return@synchronized false
+            lastNotificationAt = now
+            lastNotificationKey = key
+            true
+        }
+        if (!shouldPost) return
         mainHandler.post {
             if (!shuttingDown && inForeground) startOrUpdateForeground(buildNotification())
         }
@@ -615,7 +659,6 @@ class DownloadService : Service() {
         val watch = WatchStore.get(this, jobId) ?: return
         if (watch.paused) return
         EmbeddedBackend.ensureStartedForUrl(this, watch.baseUrl)
-        if (watchers.containsKey(jobId)) return
         val worker = WatchWorker(watch)
         if (watchers.putIfAbsent(jobId, worker) != null) return
         try {
@@ -1406,6 +1449,7 @@ class DownloadService : Service() {
             val meter = SpeedMeter()
             val progressLock = Any()
             var lastPersistAt = 0L
+            var lastSidecarSaveAt = 0L
 
             fun persistProgress(force: Boolean) {
                 val now = System.currentTimeMillis()
@@ -1416,8 +1460,14 @@ class DownloadService : Service() {
                 val bytes = specs.sumOf { it.done.get() }.coerceIn(0L, total)
                 liveBytes = bytes
                 val report = synchronized(progressLock) { meter.update(bytes, total, now) }
-                synchronized(segmentLock) {
-                    saveSegmentState(sidecar, state)
+                // Segment sidecar fsync-like rewrites are relatively expensive;
+                // pause/cancel/finish still force-save, while steady progress
+                // saves at most about once a second.
+                if (force || now - lastSidecarSaveAt >= 1200L) {
+                    lastSidecarSaveAt = now
+                    synchronized(segmentLock) {
+                        saveSegmentState(sidecar, state)
+                    }
                 }
                 DownloadStore.update(this@DownloadService, taskId) {
                     it.downloadedBytes = bytes
@@ -1997,7 +2047,7 @@ class DownloadService : Service() {
                     WatchPoll.CONTINUE -> {
                         failures = 0
                         refreshNotification(false)
-                        sleepQuietly(400L)
+                        sleepQuietly(650L)
                     }
                 }
             }

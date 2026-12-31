@@ -156,8 +156,8 @@
   // ------------------------------------------------------------- native bridge
   let appInfo = {
     name: 'VidGrab',
-    version: '1.4.18',
-    versionCode: 25,
+    version: '1.4.19',
+    versionCode: 26,
     defaultBackendUrl: FALLBACK_BACKEND,
     downloadsFolder: 'Downloads/VidGrab',
   };
@@ -240,6 +240,8 @@
     loadingTimer: null,
     loadingStartedAt: 0,
     loadingStage: -1,
+    loadingHoldTitle: '',
+    loadingHoldText: '',
   };
 
   let els = {};
@@ -934,6 +936,70 @@
     }
   }
 
+  // The embedded Python server can take a couple of seconds to bind during a
+  // cold launch. Wait for it automatically instead of failing the first
+  // analyze with a transient "Can't reach the backend" error. Probes are
+  // lightweight and avoid thrashing the health pill / last-error DOM on every
+  // tick while the server is still warming up.
+  async function waitForBackendReady(signal, timeoutMs) {
+    if (state.health) return true;
+    const url = normalizeBackendUrl(state.settings.backendUrl);
+    if (!isLocalBackendUrl(url) || !localAutoStartAvailable()) return false;
+    const deadline = Date.now() + numberOr(timeoutMs, 20000);
+    const auto = state.backendAutoStart;
+    if (!auto.active && auto.status !== 'error' && auto.status !== 'offline') {
+      autoStartRequest(url, true);
+    }
+    // The analyze flow probes for readiness itself; pause the normal background
+    // health-retry timer so two pollers don't overlap during cold startup.
+    if (auto.timer) {
+      clearTimeout(auto.timer);
+      auto.timer = null;
+    }
+    state.loadingHoldTitle = 'Starting the video service\u2026';
+    state.loadingHoldText = 'The built-in server is warming up. This only takes a moment on first launch.';
+    tickLoading();
+    let ready = false;
+    try {
+      while (Date.now() < deadline) {
+        if (state.health) {
+          ready = true;
+          return true;
+        }
+        if (signal && signal.aborted) throw ApiError('aborted', 'Request cancelled.', 0);
+        try {
+          const data = await apiRequest('/api/v1/health', {
+            timeout: Math.min(1500, Math.max(500, deadline - Date.now())),
+          });
+          if (data && typeof data === 'object') {
+            state.health = data;
+            state.healthError = null;
+            state.lastHealthAt = Date.now();
+            state.healthChecking = false;
+            auto.active = false;
+            auto.status = 'online';
+            auto.lastNotified = '';
+            stopBackendAutoStartRetry();
+            updateHealthPillFromState();
+            updateHealthDerivedUI();
+            ready = true;
+            return true;
+          }
+        } catch (_) {}
+        if (signal && signal.aborted) throw ApiError('aborted', 'Request cancelled.', 0);
+        if (auto.status === 'error' || auto.status === 'offline') return false;
+        await sleep(220);
+      }
+      return !!state.health;
+    } finally {
+      // If the attempt was cancelled or timed out while the server is still
+      // warming up, hand control back to the regular health retry/status UI.
+      if (!ready && !state.health && auto.active && !auto.timer && auto.status !== 'permission_requested') {
+        scheduleBackendHealthRetry(url);
+      }
+    }
+  }
+
   async function loadSites() {
     try {
       const data = await apiRequest('/api/v1/sites', { timeout: 8000 });
@@ -1058,6 +1124,15 @@
       const elapsedText = elapsed < 10 ? elapsed.toFixed(1) + 's' : Math.round(elapsed) + 's';
       if (els.analyzeElapsed.textContent !== elapsedText) els.analyzeElapsed.textContent = elapsedText;
     }
+    if (state.loadingHoldTitle) {
+      if (els.analyzeLoadingTitle && els.analyzeLoadingTitle.textContent !== state.loadingHoldTitle) {
+        els.analyzeLoadingTitle.textContent = state.loadingHoldTitle;
+      }
+      if (els.analyzeLoadingText && els.analyzeLoadingText.textContent !== state.loadingHoldText) {
+        els.analyzeLoadingText.textContent = state.loadingHoldText;
+      }
+      return;
+    }
     let idx = 0;
     for (let i = 0; i < LOADING_STAGES.length; i++) {
       if (elapsed >= LOADING_STAGES[i].after) idx = i;
@@ -1071,12 +1146,14 @@
 
   function startLoadingTicker() {
     stopLoadingTicker();
+    state.loadingHoldTitle = '';
+    state.loadingHoldText = '';
     state.loadingStartedAt = Date.now();
     if (els.analyzeElapsed) els.analyzeElapsed.textContent = '0.0s';
     if (els.analyzeLoadingTitle) els.analyzeLoadingTitle.textContent = LOADING_STAGES[0].title;
     if (els.analyzeLoadingText) els.analyzeLoadingText.textContent = LOADING_STAGES[0].text;
     state.loadingStage = 0;
-    state.loadingTimer = setInterval(tickLoading, 100);
+    state.loadingTimer = setInterval(tickLoading, 200);
   }
 
   function setAnalyzing(busy) {
@@ -1152,6 +1229,7 @@
     state.selectedOptionId = null;
     state.optionByFormat = {};
     state.expiryExpired = false;
+    syncExpiryTicker();
     renderResult();
     setAnalyzing(true);
 
@@ -1159,6 +1237,18 @@
     state.analyzeController = controller;
 
     try {
+      const backendReady = await waitForBackendReady(controller ? controller.signal : null, 20000);
+      state.loadingHoldTitle = '';
+      state.loadingHoldText = '';
+      state.loadingStage = -1;
+      tickLoading();
+      if (state.analyzeController !== controller) return;
+      if (!backendReady) {
+        if (controller && controller.signal.aborted) throw ApiError('aborted', 'Request cancelled.', 0);
+        const reason = (state.healthError && state.healthError.message)
+          || "The built-in video service didn't start in time. Tap Try again.";
+        throw ApiError('network', reason, 0);
+      }
       const data = await apiRequest('/api/v1/analyze', {
         method: 'POST',
         body: { url: normalized },
@@ -1189,7 +1279,10 @@
     } finally {
       if (state.analyzeController === controller) {
         state.analyzeController = null;
+        state.loadingHoldTitle = '';
+        state.loadingHoldText = '';
         setAnalyzing(false);
+        syncExpiryTicker();
       }
     }
   }
@@ -1225,6 +1318,7 @@
     state.optionByFormat[group.id] = option.id;
     state.expiryExpired = false;
     state.analysisExpiresAt = Date.now() + Math.max(1, ttl) * 1000;
+    syncExpiryTicker();
     renderResult();
     setTimeout(() => {
       if (!state.analysis || !els.resultSection) return;
@@ -1241,6 +1335,7 @@
     state.optionByFormat = {};
     state.analysisExpiresAt = 0;
     state.expiryExpired = false;
+    syncExpiryTicker();
     hideAnalyzeError();
     renderResult();
     try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) {}
@@ -1687,8 +1782,23 @@
   }
 
   // ------------------------------------------------------------ expiry countdown
+  let expiryTimer = null;
+
+  function syncExpiryTicker() {
+    const needed = !isAppHidden() && !!(state.analysis && state.analysisExpiresAt && !state.expiryExpired);
+    if (needed && !expiryTimer) {
+      expiryTimer = setInterval(tickExpiry, 1000);
+    } else if (!needed && expiryTimer) {
+      clearInterval(expiryTimer);
+      expiryTimer = null;
+    }
+  }
+
   function tickExpiry() {
-    if (!state.analysis || !state.analysisExpiresAt) return;
+    if (!state.analysis || !state.analysisExpiresAt) {
+      syncExpiryTicker();
+      return;
+    }
     if (isAppHidden()) return;
     const remainingMs = state.analysisExpiresAt - Date.now();
     const expired = remainingMs <= 0;
@@ -1706,6 +1816,7 @@
       nextText = 'Preview valid for ' + minutes + ':' + String(seconds).padStart(2, '0');
     }
     if (els.expiryText.textContent !== nextText) els.expiryText.textContent = nextText;
+    if (expired) syncExpiryTicker();
   }
 
   // ------------------------------------------------------------- starting jobs
@@ -1765,6 +1876,8 @@
     } catch (err) {
       if (err && err.status === 410) {
         state.analysis = null;
+        state.analysisExpiresAt = 0;
+        syncExpiryTicker();
         renderResult();
         state.analysisError = {
           title: 'Preview expired',
@@ -2228,7 +2341,7 @@
           // Don't poll in the background: save battery/data. The native
           // foreground service keeps watching/saving; onAppVisible() wakes the
           // pump as soon as the user returns.
-          await sleep(1000);
+          await sleep(1500);
           continue;
         }
         if (job.phase === 'backend' && (isJobPaused(job) || job.pausePending === 'resume')) {
@@ -2240,24 +2353,37 @@
           continue;
         }
         let delay = 350;
-        if (job.phase === 'backend') {
-          await pollBackend(job);
-          const polled = getActive(jobId);
-          if (polled && polled.phase === 'backend' && polled.status === 'processing') delay = 700;
-        } else if (job.phase === 'ready') {
-          const retryAt = numberOr(job.saveRetryAt, 0);
-          if (retryAt > Date.now()) {
-            delay = Math.min(Math.max(250, retryAt - Date.now()), 1000);
+        try {
+          if (job.phase === 'backend') {
+            await pollBackend(job);
+            const polled = getActive(jobId);
+            if (polled && polled.phase === 'backend' && polled.status === 'processing') delay = 700;
+          } else if (job.phase === 'ready') {
+            const retryAt = numberOr(job.saveRetryAt, 0);
+            if (retryAt > Date.now()) {
+              delay = Math.min(Math.max(250, retryAt - Date.now()), 1000);
+            } else {
+              await triggerSave(job);
+              const left = numberOr((getActive(jobId) || {}).saveRetryAt, 0) - Date.now();
+              delay = left > 0 ? Math.min(Math.max(250, left), 1000) : 250;
+            }
+          } else if (job.phase === 'saving' || job.phase === 'saving_pending') {
+            await pollSaving(job);
+            delay = 600;
           } else {
-            await triggerSave(job);
-            const left = numberOr((getActive(jobId) || {}).saveRetryAt, 0) - Date.now();
-            delay = left > 0 ? Math.min(Math.max(250, left), 1000) : 250;
+            break;
           }
-        } else if (job.phase === 'saving' || job.phase === 'saving_pending') {
-          await pollSaving(job);
-          delay = 600;
-        } else {
-          break;
+        } catch (pumpErr) {
+          // A single unexpected poll/save error must never kill the pump and
+          // leave the card frozen. Back off and retry like a transient error.
+          const current = getActive(jobId);
+          if (!current) break;
+          current.pollFailures = (current.pollFailures || 0) + 1;
+          current.retrying = true;
+          current.transient = 'Connection hiccup — retrying automatically (attempt ' + current.pollFailures + ').';
+          saveActiveProgress();
+          refreshActiveUI();
+          delay = Math.min(RETRY_MAX_DELAY_MS, Math.round(900 * Math.pow(1.5, Math.min(current.pollFailures - 1, 8))));
         }
         if (pumps.get(jobId) !== token) break;
         const after = getActive(jobId);
@@ -2984,18 +3110,32 @@
       '</div>' +
       '<p class="dl-note" data-role="note" hidden></p>' +
       '<div class="dl-foot"><span class="dl-file" data-role="file"></span><span class="dl-pct" data-role="pct"></span></div>';
+    card._vgParts = {};
+    const cachePart = (role) => {
+      card._vgParts[role] = card.querySelector('[data-role="' + role + '"]');
+      return card._vgParts[role];
+    };
+    ['orb', 'orb-icon', 'title', 'meta', 'bar', 'stage', 'stats', 'pct', 'note', 'file'].forEach(cachePart);
+    card._vgCancel = card.querySelector('[data-action="cancel-job"]');
+    card._vgPause = card.querySelector('[data-action="toggle-pause"]');
+    card._vgPauseIcon = card.querySelector('[data-role="pause-icon"]');
     return card;
   }
 
   function updateActiveCard(card, job) {
-    const part = (role) => card.querySelector('[data-role="' + role + '"]');
+    const parts = card._vgParts || {};
+    const part = (role) => parts[role] || card.querySelector('[data-role="' + role + '"]');
     const isAudio = job.kind === 'audio';
     const orb = part('orb');
     orb.classList.toggle('audio', isAudio);
     orb.classList.toggle('video', !isAudio);
     part('orb-icon').setAttribute('href', isAudio ? '#i-music' : '#i-video');
-    part('title').textContent = job.title || 'Untitled video';
-    part('meta').textContent = job.optionSummary || job.formatLabel || '';
+    const titleEl = part('title');
+    const titleText = job.title || 'Untitled video';
+    if (titleEl.textContent !== titleText) titleEl.textContent = titleText;
+    const metaEl = part('meta');
+    const metaText = job.optionSummary || job.formatLabel || '';
+    if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
 
     const paused = isJobPaused(job);
     const pending = job.pausePending || '';
@@ -3084,30 +3224,37 @@
     } else {
       bar.style.width = String(Math.max(0, Math.min(100, pct))) + '%';
     }
-    part('stage').textContent = stage;
-    part('stats').textContent = stats;
-    part('pct').textContent = pctText;
+    const stageEl = part('stage');
+    if (stageEl.textContent !== stage) stageEl.textContent = stage;
+    const statsEl = part('stats');
+    if (statsEl.textContent !== stats) statsEl.textContent = stats;
+    const pctEl = part('pct');
+    if (pctEl.textContent !== pctText) pctEl.textContent = pctText;
 
     const note = part('note');
     if (job.transient) {
-      note.hidden = false;
-      note.textContent = job.transient;
+      if (note.hidden) note.hidden = false;
+      if (note.textContent !== job.transient) note.textContent = job.transient;
     } else {
-      note.hidden = true;
-      note.textContent = '';
+      if (!note.hidden) note.hidden = true;
+      if (note.textContent) note.textContent = '';
     }
-    part('file').textContent = job.fileName || 'Starting download…';
+    const fileEl = part('file');
+    const fileText = job.fileName || 'Starting download…';
+    if (fileEl.textContent !== fileText) fileEl.textContent = fileText;
 
-    const cancelBtn = card.querySelector('[data-action="cancel-job"]');
+    const cancelBtn = card._vgCancel || card.querySelector('[data-action="cancel-job"]');
     const cancelling = !!job.cancelRequested && job.phase === 'backend';
-    cancelBtn.disabled = cancelling;
-    cancelBtn.setAttribute('aria-label', cancelling ? 'Cancelling download' : 'Cancel download');
+    if (cancelBtn) {
+      cancelBtn.disabled = cancelling;
+      cancelBtn.setAttribute('aria-label', cancelling ? 'Cancelling download' : 'Cancel download');
+    }
 
-    const pauseBtn = card.querySelector('[data-action="toggle-pause"]');
+    const pauseBtn = card._vgPause || card.querySelector('[data-action="toggle-pause"]');
     if (pauseBtn) {
       const show = showPauseControl(job);
       pauseBtn.hidden = !show;
-      const pauseIcon = pauseBtn.querySelector('[data-role="pause-icon"]');
+      const pauseIcon = card._vgPauseIcon || pauseBtn.querySelector('[data-role="pause-icon"]');
       const busy = pending === 'pause' || pending === 'resume';
       let icon = '#i-pause';
       let label = 'Pause download';
@@ -3250,9 +3397,16 @@
     els.historyList.innerHTML = entries.map(historyCardHtml).join('');
   }
 
+  let downloadsMetaSignature = '';
+
   function updateDownloadsMeta() {
     const activeCount = state.active.length;
-    const savedCount = state.history.filter((item) => item.status === 'saved').length;
+    const savedEntries = state.history.filter((item) => item.status === 'saved');
+    const savedCount = savedEntries.length;
+    const totalBytes = savedEntries.reduce((sum, item) => sum + Math.max(0, numberOr(item.fileSize, 0)), 0);
+    const signature = activeCount + '|' + savedCount + '|' + totalBytes + '|' + state.history.length;
+    if (signature === downloadsMetaSignature) return;
+    downloadsMetaSignature = signature;
     const parts = [];
     if (activeCount > 0) parts.push(activeCount + ' in progress');
     if (savedCount > 0) parts.push(savedCount + ' saved');
@@ -3265,8 +3419,6 @@
     els.navBadge.textContent = activeCount > 99 ? '99+' : String(activeCount);
 
     if (els.downloadStats) {
-      const savedEntries = state.history.filter((item) => item.status === 'saved');
-      const totalBytes = savedEntries.reduce((sum, item) => sum + Math.max(0, numberOr(item.fileSize, 0)), 0);
       if (els.statActive) els.statActive.textContent = String(activeCount);
       if (els.statSaved) els.statSaved.textContent = String(savedCount);
       if (els.statSize) els.statSize.textContent = totalBytes > 0 ? formatBytes(totalBytes) : '0 B';
@@ -3274,10 +3426,26 @@
     }
   }
 
+  // Polling can update several jobs at once; coalesce DOM writes to at most
+  // one pass per animation frame and skip entirely while backgrounded.
+  let activeUiQueued = false;
+
   /** Lightweight refresh used while polling: active cards + counts only. */
   function refreshActiveUI() {
-    syncActiveList();
-    updateDownloadsMeta();
+    if (isAppHidden()) return;
+    if (activeUiQueued) return;
+    const flush = () => {
+      activeUiQueued = false;
+      if (isAppHidden()) return;
+      syncActiveList();
+      updateDownloadsMeta();
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      activeUiQueued = true;
+      window.requestAnimationFrame(flush);
+    } else {
+      flush();
+    }
   }
 
   /** Full refresh after adding/removing active jobs or changing history. */
@@ -3288,6 +3456,12 @@
   }
 
   function onAppVisible() {
+    refreshActiveUI();
+    if (state.analysis) {
+      tickExpiry();
+      syncExpiryTicker();
+    }
+    if (state.analyzing) tickLoading();
     wakeBackendRetries();
     if (state.backendAutoStart && state.backendAutoStart.active) {
       updateHealthPillFromState();
@@ -3384,7 +3558,7 @@
 
   function updateAboutInfo() {
     if (els.aboutVersion) {
-      const version = appInfo.version || '1.4.18';
+      const version = appInfo.version || '1.4.19';
       els.aboutVersion.textContent = 'Version ' + version + (native.available ? '' : ' · web preview');
     }
   }
@@ -3803,11 +3977,11 @@
       else if (typeof darkMql.addListener === 'function') darkMql.addListener(onSchemeChange);
     }
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        onAppVisible();
-        if (state.analysis) tickExpiry();
-        if (state.analyzing) tickLoading();
+      if (document.hidden) {
+        syncExpiryTicker();
+        return;
       }
+      onAppVisible();
     });
     window.addEventListener('offline', () => {
       let changed = false;
@@ -3851,7 +4025,7 @@
     checkHealth();
     syncAutoStartStatusFromNative();
     loadSites();
-    setInterval(tickExpiry, 1000);
+    syncExpiryTicker();
 
     // Resume anything that was still in flight when the app was last closed.
     state.active.slice().forEach((job) => {

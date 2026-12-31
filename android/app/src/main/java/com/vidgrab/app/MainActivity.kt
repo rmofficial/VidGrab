@@ -70,6 +70,7 @@ class MainActivity : Activity() {
     private var assetLoader: WebViewAssetLoader? = null
     private var pageLoaded = false
     private var webViewPaused = false
+    private var lastJsResumeAt = 0L
     private var pendingShareText: String? = null
     private var legacyReceiverRegistered = false
     private var serviceReceiverRegistered = false
@@ -187,7 +188,10 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) resumeWebView()
+        // Regaining window focus (notification shade, dialog, etc.) must not
+        // re-run the full JS resume/health/reconcile path; onStart/onResume
+        // already handle real returns to the app.
+        if (hasFocus) resumeWebView(notifyJs = false)
     }
 
     override fun onStop() {
@@ -206,19 +210,23 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun resumeWebView() {
+    private fun resumeWebView(notifyJs: Boolean = true) {
         val web = webView ?: return
+        val wasPaused = webViewPaused
         try {
             web.resumeTimers()
-            if (webViewPaused) {
+            if (wasPaused) {
                 web.onResume()
                 webViewPaused = false
             }
-            web.requestFocus()
-            web.invalidate()
+            if (!web.hasFocus()) web.requestFocus()
+            if (wasPaused) web.invalidate()
         } catch (_: Exception) {
         }
-        if (pageLoaded) {
+        if (pageLoaded && notifyJs) {
+            val now = System.currentTimeMillis()
+            if (now - lastJsResumeAt < 500L) return
+            lastJsResumeAt = now
             web.evaluateJavascript(
                 "(function(){try{window.VidGrabOnAppResume && window.VidGrabOnAppResume();}catch(e){}})()",
                 null,
@@ -1196,6 +1204,7 @@ class MainActivity : Activity() {
         EmbeddedBackend.ensureStarted(applicationContext, target.port)
         val deadline = System.currentTimeMillis() + 60000L
         var latestHealth: JSONObject? = null
+        var probeDelayMs = 150L
         while (System.currentTimeMillis() < deadline) {
             val failure = EmbeddedBackend.failureFor(target.port)
             if (failure != null) {
@@ -1207,15 +1216,17 @@ class MainActivity : Activity() {
                 return
             }
             try {
-                // Poll briskly so the UI switches to Online as soon as the
-                // embedded server answers instead of waiting on a coarse tick.
-                Thread.sleep(120)
+                // Start fast, then back off to ~2 probes/s while the embedded
+                // Python/uvicorn server boots so startup does not hammer the
+                // loopback stack or burn CPU/battery.
+                Thread.sleep(probeDelayMs)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 break
             }
             latestHealth = probeBackendHealth(target.port)
             if (latestHealth != null) break
+            probeDelayMs = minOf(500L, (probeDelayMs * 135L) / 100L)
         }
         if (latestHealth != null) {
             finishBackendAutoStart("online", "Built-in server is online.", target, latestHealth)
