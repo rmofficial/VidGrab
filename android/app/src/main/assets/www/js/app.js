@@ -156,8 +156,8 @@
   // ------------------------------------------------------------- native bridge
   let appInfo = {
     name: 'VidGrab',
-    version: '1.4.21',
-    versionCode: 28,
+    version: '1.4.22',
+    versionCode: 29,
     defaultBackendUrl: FALLBACK_BACKEND,
     downloadsFolder: 'Downloads/VidGrab',
   };
@@ -1058,6 +1058,12 @@
     els.analyzeErrorAction.dataset.action = action;
     els.analyzeErrorActionText.textContent = info.actionLabel || 'Try again';
     els.analyzeError.hidden = false;
+    // The error card sits below the hero and the fixed bottom nav, so bring it
+    // into view when a fetch fails instead of leaving it off-screen.
+    setTimeout(() => {
+      if (!state.analysisError || !els.analyzeError || els.analyzeError.hidden) return;
+      try { els.analyzeError.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+    }, 60);
   }
 
   function analyzeErrorInfo(err) {
@@ -1211,19 +1217,8 @@
     }
     hideAnalyzeError();
 
-    // Remember the previous preview in case this request fails.
-    const previous = state.analysis
-      ? {
-          analysis: state.analysis,
-          formatId: state.selectedFormatId,
-          optionId: state.selectedOptionId,
-          optionByFormat: Object.assign({}, state.optionByFormat),
-          expiresAt: state.analysisExpiresAt,
-          expired: state.expiryExpired,
-          descOpen: state.descOpen,
-        }
-      : null;
-
+    // A failed fetch must not leave the previous video's preview and download
+    // buttons on screen for a different link the user just tried.
     state.analysis = null;
     state.selectedFormatId = null;
     state.selectedOptionId = null;
@@ -1264,15 +1259,6 @@
     } catch (err) {
       if (err && err.code === 'aborted') return;
       if (state.analyzeController !== controller) return;
-      if (previous && previous.expiresAt > Date.now()) {
-        state.analysis = previous.analysis;
-        state.selectedFormatId = previous.formatId;
-        state.selectedOptionId = previous.optionId;
-        state.optionByFormat = previous.optionByFormat;
-        state.analysisExpiresAt = previous.expiresAt;
-        state.expiryExpired = previous.expired;
-        state.descOpen = previous.descOpen;
-      }
       state.analysisError = analyzeErrorInfo(err);
       renderAnalyzeError();
       renderResult();
@@ -3558,15 +3544,36 @@
 
   function updateAboutInfo() {
     if (els.aboutVersion) {
-      const version = appInfo.version || '1.4.21';
+      const version = appInfo.version || '1.4.22';
       els.aboutVersion.textContent = 'Version ' + version + (native.available ? '' : ' · web preview');
     }
   }
 
   // ----------------------------------------------------------------- tab switch
+  let tabEnterTimer = null;
+  let tabEnteredOnce = false;
+  const TAB_ORDER = { home: 0, downloads: 1, settings: 2 };
+
   function switchTab(tab) {
     if (['home', 'downloads', 'settings'].indexOf(tab) === -1) tab = 'home';
+    const previous = state.tab;
+    const first = !tabEnteredOnce;
+    const changed = previous !== tab;
+    tabEnteredOnce = true;
     state.tab = tab;
+    const views = {
+      home: els.viewHome,
+      downloads: els.viewDownloads,
+      settings: els.viewSettings,
+    };
+    if (tabEnterTimer) {
+      clearTimeout(tabEnterTimer);
+      tabEnterTimer = null;
+    }
+    [els.viewHome, els.viewDownloads, els.viewSettings].forEach((view) => {
+      if (!view) return;
+      view.classList.remove('is-tab-entering', 'from-up', 'from-left', 'from-right');
+    });
     els.viewHome.hidden = tab !== 'home';
     els.viewDownloads.hidden = tab !== 'downloads';
     els.viewSettings.hidden = tab !== 'settings';
@@ -3576,6 +3583,17 @@
       if (active) btn.setAttribute('aria-current', 'page');
       else btn.removeAttribute('aria-current');
     });
+    const activeView = views[tab];
+    if (activeView && (first || changed)) {
+      const direction = first
+        ? 'from-up'
+        : (TAB_ORDER[tab] > TAB_ORDER[previous] ? 'from-right' : 'from-left');
+      activeView.classList.add('is-tab-entering', direction);
+      tabEnterTimer = setTimeout(() => {
+        activeView.classList.remove('is-tab-entering', direction);
+        tabEnterTimer = null;
+      }, 300);
+    }
     try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) {}
   }
 

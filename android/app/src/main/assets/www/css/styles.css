@@ -385,7 +385,35 @@ h1, h2, h3, h4, p {
 }
 
 .view {
-  animation: fadeUp 0.3s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+  animation: none;
+}
+
+/* v1.4.22: animate only the view container when the tab actually changes.
+   Without this, unhiding a view restarted fadeUp on the view and every card
+   inside it, making Home/Downloads/Settings switches flicker and repaint. */
+.view.is-tab-entering {
+  will-change: transform, opacity;
+}
+
+.view.is-tab-entering.from-up {
+  animation: viewOpen 0.26s cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+
+.view.is-tab-entering.from-right {
+  animation: viewEnterRight 0.24s cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+
+.view.is-tab-entering.from-left {
+  animation: viewEnterLeft 0.24s cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+
+.view.is-tab-entering .notice,
+.view.is-tab-entering .loading-card,
+.view.is-tab-entering .result,
+.view.is-tab-entering .dl-card,
+.view.is-tab-entering .empty-card,
+.view.is-tab-entering .status-box {
+  animation: none !important;
 }
 
 .stack {
@@ -849,6 +877,8 @@ body.modal-open {
   border: 1px solid var(--border);
   background: var(--surface-2);
   animation: fadeUp 0.25s ease both;
+  scroll-margin-top: 16px;
+  scroll-margin-bottom: calc(var(--nav-space) + 16px);
 }
 
 .notice-error {
@@ -1226,6 +1256,15 @@ body.modal-open {
   width: 12px;
   height: 12px;
   stroke-width: 3.4;
+  opacity: 0;
+  transform: scale(0.55);
+  transition: opacity 0.12s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.25);
+}
+
+.option.is-selected .radio .icon,
+.option-row .option.is-selected .radio .icon {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .option.is-selected .radio {
@@ -2307,6 +2346,21 @@ html[data-theme="light"] .segmented button.is-active {
 @keyframes fadeUp {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes viewOpen {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes viewEnterRight {
+  from { opacity: 0; transform: translate3d(18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes viewEnterLeft {
+  from { opacity: 0; transform: translate3d(-18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 @keyframes fadeIn {
@@ -4556,4 +4610,45 @@ html.theme-switching *::after {
 .quick-picks {
   overflow-anchor: none;
   scrollbar-width: none;
+}
+
+/* v1.4.22: immediate press feedback for option rows and selection controls.
+   The option itself used to cancel its :active scale inside an .option-row,
+   leaving taps with no visual response until the selected style snapped. */
+.option-row {
+  transition: transform 0.12s cubic-bezier(0.2, 0.8, 0.3, 1), opacity 0.12s ease;
+}
+
+.option-row:active {
+  transform: scale(0.988);
+}
+
+.option-row .option:active {
+  opacity: 0.78;
+}
+
+.nav-btn,
+.segmented button,
+.switch,
+.filter-chip,
+.chip-btn,
+.icon-btn,
+.text-btn {
+  transition-property: color, opacity, transform;
+  transition-duration: 0.11s;
+  transition-timing-function: ease;
+}
+
+.nav-btn:active,
+.segmented button:active,
+.switch:active,
+.filter-chip:active,
+.chip-btn:active,
+.icon-btn:active,
+.text-btn:active {
+  transform: scale(0.95);
+}
+
+.nav-btn.is-active .nav-icon-wrap {
+  transition: transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.15), opacity 0.16s ease;
 }
