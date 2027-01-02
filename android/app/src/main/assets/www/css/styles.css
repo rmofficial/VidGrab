@@ -392,7 +392,9 @@ h1, h2, h3, h4, p {
    full-width view past the screen edge and made Downloads look cut off; the
    4px vertical move + opacity stays inside the viewport and finishes on
    animationend instead of a fixed JS timer. Children no longer carry static
-   entrance animations, so unhiding a tab can never replay them card by card. */
+   entrance animations, so unhiding a tab can never replay them card by card.
+   v1.4.24: fade from 0.45 opacity instead of 0 so the first frame after
+   unhiding is never a blank white flash before the view fades in. */
 .view.is-tab-entering {
   animation: viewOpen 0.2s cubic-bezier(0.22, 0.8, 0.3, 1) both;
 }
@@ -2331,7 +2333,7 @@ html[data-theme="light"] .segmented button.is-active {
 }
 
 @keyframes viewOpen {
-  from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  from { opacity: 0.45; transform: translate3d(0, 4px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 

@@ -74,6 +74,10 @@ def test_view_switch_uses_non_clipping_fade_without_child_replays():
     view_keyframes = css[css.index("@keyframes viewOpen"): css.index("@keyframes fadeIn")]
     assert "translate3d(0, 4px, 0)" in view_keyframes
     assert "translate3d(0, 0, 0)" in view_keyframes
+    # Start partially visible: unhiding a display:none view from opacity 0
+    # showed a blank white frame before the fade began.
+    assert re.search(r"from\s*\{\s*opacity:\s*0\.45;", view_keyframes)
+    assert "from { opacity: 0;" not in view_keyframes
     assert "translate3d(0, 6px, 0)" not in css
     assert "is-tab-entering .result" not in css
     # Children inside tab views must not carry static entrance animations;
