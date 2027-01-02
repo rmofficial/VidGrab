@@ -84,6 +84,8 @@ class MainActivity : Activity() {
     private var splashReadyRunnable: Runnable? = null
     private var splashTimeoutRunnable: Runnable? = null
     private var coldStartUiReady = false
+    private var systemSplashHandled = false
+    private var webViewReady = false
     private var appDark = true
     private var pageLoaded = false
     private var webViewPaused = false
@@ -234,9 +236,11 @@ class MainActivity : Activity() {
             }
         }
         web.loadUrl(ASSETS_URL)
+        webViewReady = true
         // Chromium has finished initialising now; mirror a normal onResume for
-        // focus/timers and begin the branded intro so its animation runs
-        // without a main-thread stall.
+        // focus/timers and begin the branded intro once the system splash view
+        // has been dropped as well, so its animation runs without any
+        // crossfade/stall over the static system splash.
         if (activityResumed) {
             resumeWebView(notifyJs = false)
             startSplashIntro()
@@ -265,7 +269,14 @@ class MainActivity : Activity() {
             // Safety net when a launcher/system build does not deliver the
             // exit callback (or no system splash was shown). The intro still
             // waits for initializeWebView() unless the reveal timeout fires.
-            root.postDelayed({ startSplashIntro() }, SPLASH_EXIT_FALLBACK_MS)
+            root.postDelayed({
+                if (!systemSplashHandled) {
+                    systemSplashHandled = true
+                    startSplashIntro()
+                }
+            }, SPLASH_EXIT_FALLBACK_MS)
+        } else {
+            systemSplashHandled = true
         }
     }
 
@@ -290,27 +301,14 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         try {
             splashScreen.setOnExitAnimationListener { splashView: android.window.SplashScreenView ->
-                if (splashRevealStarted) {
-                    splashView.remove()
-                } else if (webView == null) {
-                    // The in-app SplashOverlayView starts on the exact same
-                    // flat background + centred logo, so drop the system splash
-                    // instantly and let initializeWebView() begin the intro
-                    // once Chromium has finished initialising.
-                    splashView.remove()
-                } else {
-                    startSplashIntro()
-                    if (!ValueAnimator.areAnimatorsEnabled()) {
-                        splashView.remove()
-                    } else {
-                        splashView.animate()
-                            .alpha(0f)
-                            .setDuration(SYSTEM_SPLASH_FADE_MS)
-                            .setInterpolator(DecelerateInterpolator(1.8f))
-                            .withEndAction { splashView.remove() }
-                            .start()
-                    }
-                }
+                // The in-app SplashOverlayView starts on the exact same flat
+                // background + centred logo as the system splash. Remove the
+                // system layer immediately instead of fading it over the
+                // moving intro (which would double-expose/dimple the logo),
+                // then let the intro begin once WebView initialisation is done.
+                splashView.remove()
+                systemSplashHandled = true
+                startSplashIntro()
             }
         } catch (err: Exception) {
             Log.w(TAG, "Could not attach splash exit animation: ${err.message}")
@@ -319,7 +317,7 @@ class MainActivity : Activity() {
 
     private fun startSplashIntro(force: Boolean = false) {
         if (splashIntroStarted || splashRevealStarted) return
-        if (!force && webView == null) return
+        if (!force && (!webViewReady || !systemSplashHandled)) return
         splashIntroStarted = true
         splashIntroStartedAt = SystemClock.uptimeMillis()
         splashOverlay?.beginIntro()
@@ -431,7 +429,7 @@ class MainActivity : Activity() {
         // players only pause the task). Always bring the WebView, its timers
         // and focus back so tabs, inputs and buttons keep responding.
         resumeWebView()
-        if (webView != null) startSplashIntro()
+        startSplashIntro()
         // Opening (or returning to) VidGrab automatically brings up the
         // built-in backend when the configured Server URL points at this phone.
         // On a cold open wait until the first UI frame is ready so Python/
@@ -1966,7 +1964,6 @@ class MainActivity : Activity() {
         private const val KEY_PENDING_SAVE = "pending_save"
         private const val KEY_NOTIF_ASKED = "notif_asked"
         private const val KEY_BACKEND_URL = "backend_url"
-        private const val SYSTEM_SPLASH_FADE_MS = 100L
         private const val SPLASH_EXIT_FALLBACK_MS = 320L
         private const val SPLASH_MIN_VISIBLE_MS = 300L
         private const val SPLASH_MAX_WAIT_MS = 2400L

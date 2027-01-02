@@ -147,7 +147,10 @@ def test_native_splash_waits_for_first_ui_frame():
     assert "SPLASH_MAX_WAIT_MS" in activity
     assert "SPLASH_MIN_VISIBLE_MS = 300L" in activity
     assert "SPLASH_REVEAL_MS = 190L" in activity
-    assert "SYSTEM_SPLASH_FADE_MS = 100L" in activity
+    assert "systemSplashHandled" in activity
+    assert "webViewReady" in activity
+    assert "splashView.remove()" in activity
+    assert "SYSTEM_SPLASH_FADE_MS" not in activity
     assert "kickBackendAutoStartAfterSplash()" in activity
     assert "if (coldStartUiReady) maybeAutoStartBackendOnResume()" in activity
     assert "window.VidGrabOnSplashHidden && window.VidGrabOnSplashHidden();" in activity
