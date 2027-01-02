@@ -3,8 +3,8 @@
 **A self-contained Android video downloader — pick the exact format, quality and size, then download with pause/resume, multi-connection speed and a built-in offline backend.**
 
 - **Repository:** https://github.com/rmofficial/VidGrab
-- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.22
-- **Version:** `1.4.22` (`versionCode 29`) · Package `com.vidgrab.app`
+- **Latest release (APK):** https://github.com/rmofficial/VidGrab/releases/tag/v1.4.23
+- **Version:** `1.4.23` (`versionCode 30`) · Package `com.vidgrab.app`
 - **Platform:** Android 8.0+ (API 26+) · `arm64-v8a` (64-bit) and `armeabi-v7a` (32-bit)
 - **Developer:** Rahul Mandal · [github.com/rmofficial](https://github.com/rmofficial)
 
@@ -48,7 +48,7 @@ The app lets you:
 - Download with a desktop-style multi-connection engine, live speed and ETA, Pause/Resume/Cancel, automatic retry and automatic resume after network loss or app restarts.
 - Save finished files to the public `Downloads/VidGrab/` folder.
 
-> **Version 1.4.22** is the current release, fixing **hidden fetch errors, stale previews after a failed fetch, and choppy view/tap animations**. When fetching a link failed (unsupported site, private post, network error), the error card was placed below the tall hero and the fixed bottom nav, so it could remain off-screen, while the previous video's preview and Download buttons were restored underneath even though the URL field now held a different link. A failed fetch now clears the previous preview/result, shows only the error card with its **Try again** action, and smoothly scrolls the card into view with margins that keep it clear of the top edge and bottom nav. App opening and Home ↔ Downloads ↔ Settings switching now animate only the incoming view with a short directional `transform`/`opacity` transition; unhiding a view no longer restarts `fadeUp` on every card inside it, child entrance animations are suppressed during the 0.3 s switch, and only the view layer is promoted. Option-row taps give immediate press feedback (`scale(0.988)`/opacity), the radio check pops in smoothly, and nav/segmented/switch/chip controls use a consistent 0.11 s active response while keeping background gradients and shadows un-animated for smooth scrolling. Everything from v1.4.21 remains: YouTube **1080p Premium** HLS stream retention (`616+140`, VP9 + AAC, `~124 MB` estimate, Recommended / Best Quality, converted to universal H.264/AAC MP4), standard `1080p` H.264 + AAC selectable without video transcode, direct-stream dedup of HLS `270`/`614`, fatal HLS/DASH fragment failures (`skip_unavailable_fragments=False`), prepared-output duration/audio validation, and everything from v1.4.20/v1.4.19/v1.4.18 (theme-switch animation fix, smooth polling/startup, fast public Instagram fetch and all DASH qualities, `instagram_private` fast-fail, instant download start, hardware/ultrafast conversion, QuickJS-ng 0.19.0, PornHub HLS fix, optional opt-in cookies, dual-ABI signed APKs). See [Release History](#16-release-history).
+> **Version 1.4.23** is the current release, fixing **the clipped/jittery Home → Downloads view transition** introduced by v1.4.22. The directional horizontal slide moved the full-width view past the screen edge, so Downloads looked cut off; its temporary `.view.is-tab-entering` child overrides also restarted `fadeUp` on every card the moment the class was removed, making the new view jump after its animation. Tab switching now uses a single short vertical fade/slide (4 px + opacity, 0.2 s) that ends on `animationend` with a 450 ms fallback, and only runs on first open or when the tab actually changes. Static child entrance animations were removed from `.notice`, `.loading-card`, `.result`, `.dl-card`, `.empty-card` and `.status-box`; sections revealed dynamically by JS use a one-shot `.enter-fade` class cleaned up on `animationend`/`animationcancel`, so tab switches can never replay card animations. Reduced-motion devices skip view and custom entrance animations in both JS and CSS. Everything from v1.4.22 remains: failed fetches clear the previous preview/result, show only the error card with **Try again**, and smoothly scroll it above the bottom nav; option rows, radio checks, nav, segmented controls, switches and chips give immediate press feedback. Everything from v1.4.21 and earlier remains: YouTube **1080p Premium** HLS stream retention (`616+140`, VP9 + AAC, `~124 MB` estimate, Recommended / Best Quality, converted to universal H.264/AAC MP4), standard `1080p` H.264 + AAC selectable without video transcode, direct-stream dedup of HLS `270`/`614`, fatal HLS/DASH fragment failures (`skip_unavailable_fragments=False`), prepared-output duration/audio validation, and everything from v1.4.20/v1.4.19/v1.4.18 (theme-switch animation fix, smooth polling/startup, fast public Instagram fetch and all DASH qualities, `instagram_private` fast-fail, instant download start, hardware/ultrafast conversion, QuickJS-ng 0.19.0, PornHub HLS fix, optional opt-in cookies, dual-ABI signed APKs). See [Release History](#16-release-history).
 
 ---
 
@@ -248,8 +248,8 @@ VidGrab/
 ├── README.md                         # This document
 ├── README.v12.bak                    # Legacy README backup (historical)
 ├── .gitignore                        # Excludes build outputs, signing keys, secrets
-├── VidGrab-1.4.22-arm64-v8a.apk      # Signed 64-bit release APK (download/build output)
-├── VidGrab-1.4.22-armeabi-v7a.apk    # Signed 32-bit release APK for older phones
+├── VidGrab-1.4.23-arm64-v8a.apk      # Signed 64-bit release APK (download/build output)
+├── VidGrab-1.4.23-armeabi-v7a.apk    # Signed 32-bit release APK for older phones
 ├── android/
 │   ├── app/
 │   │   ├── build.gradle.kts          # App config, signing, Chaquopy setup
@@ -550,7 +550,7 @@ All settings are optional. Defaults below reflect `backend/app/config.py`; copy 
 
 - The embedded server always listens on `127.0.0.1:8000` and uses the built-in defaults. No server URL, API key or backend configuration UI is exposed in the app.
 - For development, a different backend URL can be baked in at build time with `-Pvidgrab.backendUrl=...` (see [Build from Source](#10-build-from-source)).
-- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.22`.
+- The app sets `VIDGRAB_EMBEDDED=1` in the embedded environment. The backend's version is `1.4.23`.
 
 ### 7.4 Optional cookies (own/authorized content only)
 
@@ -574,33 +574,33 @@ Never share or commit your cookies file. Only use it for content you own or are 
 
 ### 8.1 Release APK details
 
-VidGrab 1.4.22 is published as two signed APKs. Pick the one matching your phone's CPU architecture:
+VidGrab 1.4.23 is published as two signed APKs. Pick the one matching your phone's CPU architecture:
 
-- **`VidGrab-1.4.22-arm64-v8a.apk`** — 64-bit ARM (most phones from ~2016 onward).
-- **`VidGrab-1.4.22-armeabi-v7a.apk`** — 32-bit ARM (older phones running 32-bit Android, including Realme C11 variants).
+- **`VidGrab-1.4.23-arm64-v8a.apk`** — 64-bit ARM (most phones from ~2016 onward).
+- **`VidGrab-1.4.23-armeabi-v7a.apk`** — 32-bit ARM (older phones running 32-bit Android, including Realme C11 variants).
 
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
-| File | `VidGrab-1.4.22-arm64-v8a.apk` | `VidGrab-1.4.22-armeabi-v7a.apk` |
-| Size | **60,779,072 bytes** (~58.0 MiB) | **54,116,012 bytes** (~51.6 MiB) |
-| SHA-256 | `ad50b1b45abe19f948f119219a38fed51442c02955c6ac9362ad240127434a16` | `26d13e11b5eb9ceebc05be6bc2d72fb7101aa58c1b8d8faf90ddfc2b0d57d4d0` |
+| File | `VidGrab-1.4.23-arm64-v8a.apk` | `VidGrab-1.4.23-armeabi-v7a.apk` |
+| Size | **60,779,394 bytes** (~58.0 MiB) | **54,116,184 bytes** (~51.6 MiB) |
+| SHA-256 | `a99e0d3238619cbe34708e648d3b89c70850330945782fef426a0466e7cc2320` | `038b697dc26cb0088410dc1aa29bfa1d72e927ea144c8f05f2fb295f6c9d1445` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
-| Version | `1.4.22` (`versionCode 29`) | `1.4.22` (`versionCode 29`) |
+| Version | `1.4.23` (`versionCode 30`) | `1.4.23` (`versionCode 30`) |
 | Min / Target SDK | 26 / 36 | 26 / 36 |
 | Signature | APK Signature Scheme v2 + v3 | APK Signature Scheme v2 + v3 |
 | Signing certificate SHA-256 | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` | `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` |
 
-The older generic asset name `VidGrab-1.4.22-release.apk` is kept as an alias of the 64-bit build for existing links.
+The older generic asset name `VidGrab-1.4.23-release.apk` is kept as an alias of the 64-bit build for existing links.
 
-Download the APKs from the [v1.4.22 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.22) or build them yourself. Verify the checksum before installing:
+Download the APKs from the [v1.4.23 GitHub Release](https://github.com/rmofficial/VidGrab/releases/tag/v1.4.23) or build them yourself. Verify the checksum before installing:
 
 ```bash
-sha256sum VidGrab-1.4.22-arm64-v8a.apk
-# Expected: ad50b1b45abe19f948f119219a38fed51442c02955c6ac9362ad240127434a16
+sha256sum VidGrab-1.4.23-arm64-v8a.apk
+# Expected: a99e0d3238619cbe34708e648d3b89c70850330945782fef426a0466e7cc2320
 
-sha256sum VidGrab-1.4.22-armeabi-v7a.apk
-# Expected: 26d13e11b5eb9ceebc05be6bc2d72fb7101aa58c1b8d8faf90ddfc2b0d57d4d0
+sha256sum VidGrab-1.4.23-armeabi-v7a.apk
+# Expected: 038b697dc26cb0088410dc1aa29bfa1d72e927ea144c8f05f2fb295f6c9d1445
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -614,9 +614,9 @@ An `.idsig` file from a build is not required for installation and can be ignore
 
 ### 8.3 Installation steps
 
-1. Copy the matching APK (64-bit or 32-bit) to the phone and tap it (or run `adb install -r VidGrab-1.4.22-armeabi-v7a.apk` on a 32-bit phone / `adb install -r VidGrab-1.4.22-arm64-v8a.apk` on a 64-bit phone). Allow "Install unknown apps" if prompted.
+1. Copy the matching APK (64-bit or 32-bit) to the phone and tap it (or run `adb install -r VidGrab-1.4.23-armeabi-v7a.apk` on a 32-bit phone / `adb install -r VidGrab-1.4.23-arm64-v8a.apk` on a 64-bit phone). Allow "Install unknown apps" if prompted.
 2. Open VidGrab. The first launch can take a few seconds while the WebView initializes and FFmpeg is extracted. The health pill shows "Starting server…" and then "Online".
-3. Confirm **Settings → About VidGrab** shows Version `1.4.22` and a connected server with FFmpeg ready.
+3. Confirm **Settings → About VidGrab** shows Version `1.4.23` and a connected server with FFmpeg ready.
 4. Paste or share a public video link, choose a format option, and tap **Download**. The file is saved to `Downloads/VidGrab/`.
 
 ### 8.4 Permissions
@@ -632,7 +632,7 @@ An `.idsig` file from a build is not required for installation and can be ignore
 The build environment has no adb, physical device or emulator. After installing, confirm:
 
 - [ ] The health pill reaches "Online" within a few seconds.
-- [ ] **Settings → About** shows Version `1.4.22`; there is no App updates card or updater option.
+- [ ] **Settings → About** shows Version `1.4.23`; there is no App updates card or updater option.
 - [ ] Each result option shows one **Download** button beside its numeric size; no External button exists anywhere.
 - [ ] Dark/Light theme switching is instant and the layout remains readable.
 - [ ] A public YouTube link analyzes and downloads without cookies (bundled QuickJS runtime enabled; health shows `js_runtimes_enabled: ["quickjs"]`).
@@ -691,11 +691,11 @@ Key toolchain versions (see `android/build.gradle.kts`, `android/app/build.gradl
 cd android
 # 64-bit build (default)
 ./gradlew clean :app:assembleRelease --console=plain
-cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.22-arm64-v8a.apk
+cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.23-arm64-v8a.apk
 
 # 32-bit build for old ARM phones (Realme C11 etc.)
 ./gradlew clean :app:assembleRelease -Pvidgrab.targetAbi=armeabi-v7a --console=plain
-cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.22-armeabi-v7a.apk
+cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.23-armeabi-v7a.apk
 # Output: app/build/outputs/apk/release/app-release.apk (+ .idsig)
 ```
 
@@ -735,7 +735,7 @@ cp app/build/outputs/apk/release/app-release.apk ../VidGrab-1.4.22-armeabi-v7a.a
   keyPassword=your-key-password
   ```
 
-- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.22 APK verifies with v2 + v3.
+- The Gradle config enables v1/v2/v3/v4 signing schemes; the published v1.4.23 APK verifies with v2 + v3.
 - **Never commit** `keystore.properties`, `*.jks` / `*.keystore`, `.env`, cookies files or API keys. They are listed in `.gitignore`.
 - The repository's existing keystore is a development key for personal testing/sideloading. For a Play Store or long-term public release, generate your own keystore and keep it backed up securely.
 
@@ -763,7 +763,7 @@ Verification:
 
 ```bash
 curl http://127.0.0.1:8000/api/v1/health
-# Expect version "1.4.22", embedded false (standalone), ffmpeg_available true, etc.
+# Expect version "1.4.23", embedded false (standalone), ffmpeg_available true, etc.
 ```
 
 API documentation page: `http://127.0.0.1:8000/docs`.
@@ -801,7 +801,7 @@ yt-dlp 2026.12.12 needs a supported JavaScript runtime to solve YouTube's JS cha
 ```bash
 cd backend
 .venv/bin/python -m pytest -q
-# 304 passed
+# 306 passed
 ```
 
 Test modules:
@@ -822,18 +822,18 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 
 - `node --check android/app/src/main/assets/www/js/app.js`
 - HTML checks: no duplicate IDs, no nested buttons.
-- CSS checks: balanced braces (at v1.4.22), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView); theme-switch rule suppresses only `transition` (never `animation`).
+- CSS checks: balanced braces (at v1.4.23), no `backdrop-filter` declarations (removed for smooth rendering on mobile WebView); theme-switch rule suppresses only `transition` (never `animation`).
 
-### 11.3 Release verification (v1.4.22)
+### 11.3 Release verification (v1.4.23)
 
-- Release build: GitHub Actions `release-build.yml` run `53236730199` → **success** (commit `cfcd6f8`).
+- Release build: GitHub Actions `release-build.yml` run `53239250148` → **success** (commit `0f0b786`).
 - `apksigner verify`: signed with certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` (v2 + v3 schemes enabled).
-- Built two signed APKs: `VidGrab-1.4.22-arm64-v8a.apk` (60,779,072 bytes, SHA-256 `ad50b1b45abe19f948f119219a38fed51442c02955c6ac9362ad240127434a16`) and `VidGrab-1.4.22-armeabi-v7a.apk` (54,116,012 bytes, SHA-256 `26d13e11b5eb9ceebc05be6bc2d72fb7101aa58c1b8d8faf90ddfc2b0d57d4d0`); `VidGrab-1.4.22-release.apk` aliases the 64-bit build.
-- Package metadata for both: `versionCode 29`, `versionName 1.4.22`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
-- Workflow and local APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.22`, versionCode 29, and the bundled frontend/backend contain the v1.4.22 changes (`is-tab-entering`, `viewEnterRight`/`viewEnterLeft`, error-card `scrollIntoView`, no previous-preview restore, `.option-row:active` feedback) plus the v1.4.21 YouTube Premium HLS and completeness changes, the v1.4.20 theme-switch rule, and the v1.4.12 compositor-friendly transition rules.
-- Backend tests: **304 passed** (including 5 static frontend regression tests). Frontend JS syntax, HTML duplicate-ID/nested-button, CSS brace/backdrop/theme-rule checks passed.
+- Built two signed APKs: `VidGrab-1.4.23-arm64-v8a.apk` (60,779,394 bytes, SHA-256 `a99e0d3238619cbe34708e648d3b89c70850330945782fef426a0466e7cc2320`) and `VidGrab-1.4.23-armeabi-v7a.apk` (54,116,184 bytes, SHA-256 `038b697dc26cb0088410dc1aa29bfa1d72e927ea144c8f05f2fb295f6c9d1445`); `VidGrab-1.4.23-release.apk` aliases the 64-bit build.
+- Package metadata for both: `versionCode 30`, `versionName 1.4.23`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
+- Workflow and local APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.23`, versionCode 30, and the bundled frontend/backend contain the v1.4.23 changes (single vertical `viewOpen` fade, no `from-right`/`from-left`, no static child entrance animations, one-shot `.enter-fade` cleanup in `animateIn()`, reduced-motion skip) plus the v1.4.22 fetch-error visibility/stale-preview fix and tap feedback, the v1.4.21 YouTube Premium HLS and completeness changes, the v1.4.20 theme-switch rule, and the v1.4.12 compositor-friendly transition rules.
+- Backend tests: **306 passed** (including 7 static frontend regression tests). Frontend JS syntax, HTML duplicate-ID/nested-button, CSS brace/backdrop/theme-rule checks passed.
 - Retained v1.4.21 live verification: YouTube Premium catalog `1080p Premium` (`616+140`, ~124 MB) and standard `1080p` (`137+140`, 106 MB); merged source 130,162,452 bytes, VP9 + AAC, 335.389 s; delivered universal H.264/AAC MP4 with faststart.
-- Previous v1.4.21 release was verified in run `52903218393` (commit `3de4732`); v1.4.20 in run `52893549526` (commit `e7a9102`); v1.4.19 in run `52888943059` (commit `9018bf9`); v1.4.18 in run `52496178596` (commit `378869d`).
+- Previous v1.4.22 release was verified in run `53236730199` (commit `cfcd6f8`); v1.4.21 in run `52903218393` (commit `3de4732`); v1.4.20 in run `52893549526` (commit `e7a9102`); v1.4.19 in run `52888943059` (commit `9018bf9`); v1.4.18 in run `52496178596` (commit `378869d`).
 
 ### 11.4 Not verified in the build environment
 
@@ -922,6 +922,14 @@ The software is provided "as is", without warranty of any kind, express or impli
 ---
 
 ## 16. Release History
+
+### v1.4.23 — `versionCode 30`
+- **Home → Downloads clip/jitter fix (smooth tab animations):**
+  - v1.4.22's directional 18 px horizontal view slide moved the full-width view past the screen edge, making Downloads look clipped; its temporary `.view.is-tab-entering` child overrides (`animation: none !important`) also restarted `fadeUp` on `.dl-card` and other children the moment the class was removed, so the new tab jumped after its slide finished.
+  - Removed the horizontal `viewEnterRight`/`viewEnterLeft` slides and temporary child overrides. `switchTab()` now plays a single 0.2 s vertical `viewOpen` fade (4 px + opacity) only on first open or a real tab change, ends on `animationend` with a 450 ms fallback, and resets cleanly if tabs are tapped quickly.
+  - Removed static `fadeUp` animations from `.notice`, `.loading-card`, `.result`, `.dl-card`, `.empty-card` and `.status-box`. Sections revealed dynamically use a one-shot `.enter-fade` class managed by `animateIn()`, which ignores bubbled child events and removes itself on `animationend`/`animationcancel`; unhiding a tab can no longer replay card entrances.
+  - Reduced-motion devices skip view and custom entrance animations in both JS (`prefersReducedMotion()`) and CSS; option/nav/switch/chip tap feedback and all v1.4.22 fetch-error visibility/stale-preview fixes remain.
+- **Tests:** 306 backend tests passed (7 static frontend regression tests, including no static child entrance animations, view animation cleanup and reduced-motion coverage); JS syntax, HTML duplicate-ID/nested-button, CSS brace/backdrop/theme checks passed; CI release build succeeded; APK contents verified.
 
 ### v1.4.22 — `versionCode 29`
 - **Fetch-error visibility and stale-preview fix:**
