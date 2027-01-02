@@ -3812,6 +3812,9 @@
     window.VidGrabOnAppResume = function () {
       onAppVisible();
     };
+    window.VidGrabOnSplashHidden = function () {
+      startDeferredStartup();
+    };
 
     // --- top bar
     els.healthPill.addEventListener('click', () => checkHealth({ notify: true, force: true, allowPermission: true }));
@@ -4106,9 +4109,16 @@
     switchTab('home');
 
     // Let the first Home frame paint and hand off from the native splash
-    // before starting network probes and background job reconciliation.
+    // before starting network probes and background job reconciliation. On
+    // Android the native layer calls VidGrabOnSplashHidden once its splash
+    // fade has completely finished so backend/network work never competes
+    // with the reveal animation; the timer is only a safety net.
     notifyNativeUiReady();
-    setTimeout(startDeferredStartup, 40);
+    if (nativeCan('notifyUiReady')) {
+      setTimeout(startDeferredStartup, 1400);
+    } else {
+      setTimeout(startDeferredStartup, 40);
+    }
   }
 
   function startDeferredStartup() {

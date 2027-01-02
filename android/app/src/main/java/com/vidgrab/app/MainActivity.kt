@@ -26,6 +26,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.webkit.ConsoleMessage
@@ -70,7 +71,11 @@ class MainActivity : Activity() {
 
     private var webView: WebView? = null
     private var rootView: FrameLayout? = null
+    private var webContainer: FrameLayout? = null
     private var assetLoader: WebViewAssetLoader? = null
+    private var webViewInitRunnable: Runnable? = null
+    private var webViewInitPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
+    private var currentBgColor = Color.parseColor("#08070F")
     private var splashOverlay: SplashOverlayView? = null
     private var splashIntroStarted = false
     private var splashRevealStarted = false
@@ -78,9 +83,11 @@ class MainActivity : Activity() {
     private var splashIntroStartedAt = 0L
     private var splashReadyRunnable: Runnable? = null
     private var splashTimeoutRunnable: Runnable? = null
+    private var coldStartUiReady = false
     private var appDark = true
     private var pageLoaded = false
     private var webViewPaused = false
+    private var activityResumed = false
     private var lastJsResumeAt = 0L
     private var pendingShareText: String? = null
     private var legacyReceiverRegistered = false
@@ -127,32 +134,18 @@ class MainActivity : Activity() {
         val dark = prefs.getBoolean(KEY_LAST_DARK, true)
         val bgHex = prefs.getString(KEY_LAST_BG, null) ?: if (dark) "#08070F" else "#F5F3FB"
         val initialBg = parseColorOr(bgHex, if (dark) Color.parseColor("#08070F") else Color.parseColor("#F5F3FB"))
+        currentBgColor = initialBg
 
         val root = FrameLayout(this)
         root.setBackgroundColor(initialBg)
         // The web content stays inside the system-bar/IME padding, while the
         // splash overlay is a sibling that draws edge-to-edge behind the
-        // transparent status and navigation bars.
+        // transparent status and navigation bars. The WebView is added to this
+        // container only after the first frame has been presented, so its
+        // Chromium initialisation never delays the cold-start window.
         val content = FrameLayout(this)
-        val web = WebView(this)
-        web.setBackgroundColor(initialBg)
         rootView = root
-        webView = web
-        content.addView(
-            web,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-        )
-
-        // Start the WebView navigation as early as possible; creating the
-        // splash overlay and attaching the window then overlaps with Chromium
-        // loading the page instead of delaying loadUrl().
-        assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
-        configureWebView(web)
-        web.addJavascriptInterface(VidGrabBridge(), "VidGrabNative")
-        web.loadUrl(ASSETS_URL)
-
+        webContainer = content
         root.addView(
             content,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
@@ -179,10 +172,7 @@ class MainActivity : Activity() {
 
         scheduleSplashIntroFallback()
         scheduleSplashRevealTimeout()
-
-        // Kick off the embedded backend before the WebView finishes loading
-        // so Python/uvicorn warm up in parallel with the UI becoming visible.
-        maybeAutoStartBackendOnResume()
+        scheduleWebViewInit(root)
 
         loadTrackedDownloads()
         registerDownloadReceiver()
@@ -195,16 +185,87 @@ class MainActivity : Activity() {
         handleShareIntent(intent)
     }
 
+    // ------------------------------------------------------------ WebView setup
+    private fun scheduleWebViewInit(root: FrameLayout) {
+        if (webView != null || webViewInitPreDrawListener != null) return
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (webViewInitPreDrawListener === this) {
+                    webViewInitPreDrawListener = null
+                    if (root.viewTreeObserver.isAlive) {
+                        root.viewTreeObserver.removeOnPreDrawListener(this)
+                    }
+                    // Run after the first frame is presented. Creating a WebView
+                    // initialises Chromium on the main thread and can take a few
+                    // hundred milliseconds; doing that before the first frame
+                    // makes cold start feel slow.
+                    val runnable = Runnable { initializeWebView() }
+                    webViewInitRunnable = runnable
+                    root.postOnAnimation(runnable)
+                }
+                return true
+            }
+        }
+        webViewInitPreDrawListener = listener
+        root.viewTreeObserver.addOnPreDrawListener(listener)
+    }
+
+    private fun initializeWebView() {
+        webViewInitRunnable = null
+        if (webView != null || isFinishing || isDestroyed || rootView == null) return
+        val container = webContainer ?: return
+        val web = WebView(this)
+        webView = web
+        web.setBackgroundColor(currentBgColor)
+        container.addView(
+            web,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+        configureWebView(web)
+        web.addJavascriptInterface(VidGrabBridge(), "VidGrabNative")
+        if (!activityResumed) {
+            webViewPaused = true
+            try {
+                web.pauseTimers()
+            } catch (_: Exception) {
+            }
+        }
+        web.loadUrl(ASSETS_URL)
+        // Chromium has finished initialising now; mirror a normal onResume for
+        // focus/timers and begin the branded intro so its animation runs
+        // without a main-thread stall.
+        if (activityResumed) {
+            resumeWebView(notifyJs = false)
+            startSplashIntro()
+        }
+    }
+
+    private fun cancelScheduledWebViewInit() {
+        webViewInitPreDrawListener?.let { listener ->
+            val root = rootView
+            if (root != null && root.viewTreeObserver.isAlive) {
+                root.viewTreeObserver.removeOnPreDrawListener(listener)
+            }
+        }
+        webViewInitPreDrawListener = null
+        webViewInitRunnable?.let { runnable ->
+            rootView?.removeCallbacks(runnable)
+        }
+        webViewInitRunnable = null
+    }
+
     // -------------------------------------------------------------- splash handoff
     private fun scheduleSplashIntroFallback() {
         val root = rootView ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             installSystemSplashExitAnimation()
             // Safety net when a launcher/system build does not deliver the
-            // exit callback (or no system splash was shown).
+            // exit callback (or no system splash was shown). The intro still
+            // waits for initializeWebView() unless the reveal timeout fires.
             root.postDelayed({ startSplashIntro() }, SPLASH_EXIT_FALLBACK_MS)
-        } else {
-            root.postDelayed({ startSplashIntro() }, 70L)
         }
     }
 
@@ -215,7 +276,7 @@ class MainActivity : Activity() {
             if (splashOverlay != null && !splashRevealStarted) {
                 // Never trap the user behind the splash if the web layer fails
                 // to report readiness.
-                if (!splashIntroStarted) startSplashIntro()
+                if (!splashIntroStarted) startSplashIntro(force = true)
                 splashUiReady = true
                 revealSplash()
             }
@@ -230,6 +291,12 @@ class MainActivity : Activity() {
         try {
             splashScreen.setOnExitAnimationListener { splashView: android.window.SplashScreenView ->
                 if (splashRevealStarted) {
+                    splashView.remove()
+                } else if (webView == null) {
+                    // The in-app SplashOverlayView starts on the exact same
+                    // flat background + centred logo, so drop the system splash
+                    // instantly and let initializeWebView() begin the intro
+                    // once Chromium has finished initialising.
                     splashView.remove()
                 } else {
                     startSplashIntro()
@@ -250,8 +317,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startSplashIntro() {
+    private fun startSplashIntro(force: Boolean = false) {
         if (splashIntroStarted || splashRevealStarted) return
+        if (!force && webView == null) return
         splashIntroStarted = true
         splashIntroStartedAt = SystemClock.uptimeMillis()
         splashOverlay?.beginIntro()
@@ -277,9 +345,29 @@ class MainActivity : Activity() {
     }
 
     private fun onWebUiReady() {
-        if (splashOverlay == null || splashRevealStarted) return
+        if (splashOverlay == null) {
+            // A page reload happened after the splash had already gone.
+            kickBackendAutoStartAfterSplash()
+            dispatchJs("window.VidGrabOnSplashHidden && window.VidGrabOnSplashHidden();")
+            return
+        }
+        if (splashRevealStarted) return
         splashUiReady = true
         maybeRevealSplash()
+    }
+
+    private fun kickBackendAutoStartAfterSplash() {
+        if (coldStartUiReady) return
+        coldStartUiReady = true
+        maybeAutoStartBackendOnResume()
+    }
+
+    private fun onSplashHidden() {
+        if (rootView == null) return
+        kickBackendAutoStartAfterSplash()
+        // Let the web layer start health checks and background job
+        // reconciliation only after the splash animation is completely done.
+        dispatchJs("window.VidGrabOnSplashHidden && window.VidGrabOnSplashHidden();")
     }
 
     private fun revealSplash() {
@@ -293,6 +381,7 @@ class MainActivity : Activity() {
         if (!ValueAnimator.areAnimatorsEnabled()) {
             rootView?.removeView(overlay)
             if (splashOverlay === overlay) splashOverlay = null
+            onSplashHidden()
             return
         }
         overlay.animate()
@@ -304,6 +393,7 @@ class MainActivity : Activity() {
             .withEndAction {
                 rootView?.removeView(overlay)
                 if (splashOverlay === overlay) splashOverlay = null
+                onSplashHidden()
             }
             .start()
     }
@@ -328,16 +418,26 @@ class MainActivity : Activity() {
         splashOverlay?.resumeTicker()
     }
 
+    override fun onPause() {
+        activityResumed = false
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         // Returning from an external video player, file manager or share
         // chooser can pause this activity without stopping it (and some
         // players only pause the task). Always bring the WebView, its timers
         // and focus back so tabs, inputs and buttons keep responding.
         resumeWebView()
+        if (webView != null) startSplashIntro()
         // Opening (or returning to) VidGrab automatically brings up the
         // built-in backend when the configured Server URL points at this phone.
-        maybeAutoStartBackendOnResume()
+        // On a cold open wait until the first UI frame is ready so Python/
+        // uvicorn startup never competes with WebView/Chromium on the startup
+        // critical path.
+        if (coldStartUiReady) maybeAutoStartBackendOnResume()
         restoreServiceIfNeededAsync()
     }
 
@@ -415,8 +515,10 @@ class MainActivity : Activity() {
             serviceReceiverRegistered = false
         }
         clearSplashCallbacks()
+        cancelScheduledWebViewInit()
         splashOverlay?.pauseTicker()
         splashOverlay = null
+        webContainer = null
         webView?.let { web ->
             web.removeJavascriptInterface("VidGrabNative")
             web.stopLoading()
@@ -617,6 +719,7 @@ class MainActivity : Activity() {
         appDark = dark
         val fallback = if (dark) Color.parseColor("#08070F") else Color.parseColor("#F5F3FB")
         val bg = parseColorOr(bgHex, fallback)
+        currentBgColor = bg
         window.setBackgroundDrawable(ColorDrawable(bg))
         rootView?.setBackgroundColor(bg)
         webView?.setBackgroundColor(bg)
@@ -1863,10 +1966,10 @@ class MainActivity : Activity() {
         private const val KEY_PENDING_SAVE = "pending_save"
         private const val KEY_NOTIF_ASKED = "notif_asked"
         private const val KEY_BACKEND_URL = "backend_url"
-        private const val SYSTEM_SPLASH_FADE_MS = 110L
+        private const val SYSTEM_SPLASH_FADE_MS = 100L
         private const val SPLASH_EXIT_FALLBACK_MS = 320L
-        private const val SPLASH_MIN_VISIBLE_MS = 400L
+        private const val SPLASH_MIN_VISIBLE_MS = 300L
         private const val SPLASH_MAX_WAIT_MS = 2400L
-        private const val SPLASH_REVEAL_MS = 220L
+        private const val SPLASH_REVEAL_MS = 190L
     }
 }

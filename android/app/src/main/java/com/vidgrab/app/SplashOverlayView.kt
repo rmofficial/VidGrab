@@ -202,8 +202,8 @@ class SplashOverlayView(context: Context) : View(context) {
         val cx = w / 2f
         val cy = h / 2f
 
-        val intro = easeOutCubic(clamp01(elapsedMs / 320f))
-        val loopSec = maxOf(0f, elapsedMs - 320f) / 1000f
+        val intro = easeOutCubic(clamp01(elapsedMs / 260f))
+        val loopSec = maxOf(0f, elapsedMs - 260f) / 1000f
         val loop = loopSec * 2f * PI.toFloat()
 
         // Ambient brand glows fade in from the flat system-splash background.
@@ -214,11 +214,11 @@ class SplashOverlayView(context: Context) : View(context) {
         ambientWarmPaint.alpha = (255f * intro * warmPulse).toInt().coerceIn(0, 255)
         if (ambientWarmPaint.alpha > 0) canvas.drawRect(0f, 0f, w, h, ambientWarmPaint)
 
-        val moveP = easeOutCubic(clamp01((elapsedMs - 10f) / 300f))
+        val moveP = easeOutCubic(clamp01((elapsedMs - 8f) / 240f))
         val logoY = lerp(cy, cy - logoRestOffset, moveP)
-        val popP = clamp01((elapsedMs - 20f) / 280f)
+        val popP = clamp01((elapsedMs - 16f) / 220f)
         val pop = if (motion) sin(PI.toFloat() * popP) else 0f
-        val breathIn = clamp01(maxOf(0f, elapsedMs - 320f) / 350f)
+        val breathIn = clamp01(maxOf(0f, elapsedMs - 260f) / 350f)
         val breath = if (motion) sin(loop / 1.9f) * breathIn else 0f
         val logoScale = 1f + 0.055f * pop + 0.018f * breath
 
@@ -228,11 +228,11 @@ class SplashOverlayView(context: Context) : View(context) {
         glowPaint.alpha = (255f * intro * glowAlpha).toInt().coerceIn(0, 255)
         if (glowPaint.alpha > 0) canvas.drawCircle(0f, 0f, 330f * density, glowPaint)
 
-        if (elapsedMs > 70f || !motion) {
-            val ringIntro = if (motion) clamp01((elapsedMs - 70f) / 280f) else 1f
+        if (elapsedMs > 60f || !motion) {
+            val ringIntro = if (motion) clamp01((elapsedMs - 60f) / 230f) else 1f
             for (index in 0 until 2) {
                 val phase = if (motion) {
-                    val raw = maxOf(0f, elapsedMs - 70f) / 1900f + index * 0.5f
+                    val raw = maxOf(0f, elapsedMs - 60f) / 1900f + index * 0.5f
                     raw % 1f
                 } else {
                     0.28f + index * 0.34f
@@ -259,21 +259,21 @@ class SplashOverlayView(context: Context) : View(context) {
         canvas.drawBitmap(logo, null, rect, logoPaint)
         canvas.restore()
 
-        val wordIn = easeOutCubic(clamp01((elapsedMs - 100f) / 210f))
+        val wordIn = easeOutCubic(clamp01((elapsedMs - 80f) / 170f))
         if (wordIn > 0f) {
             wordPaint.alpha = (255f * wordIn).toInt().coerceIn(0, 255)
             val dy = (1f - wordIn) * 16f * density
             canvas.drawText("VidGrab", cx, cy + 104f * density + dy, wordPaint)
         }
 
-        val tagIn = easeOutCubic(clamp01((elapsedMs - 160f) / 190f))
+        val tagIn = easeOutCubic(clamp01((elapsedMs - 130f) / 150f))
         if (tagIn > 0f) {
             taglinePaint.alpha = (255f * tagIn * 0.92f).toInt().coerceIn(0, 255)
             val dy = (1f - tagIn) * 12f * density
             canvas.drawText("Your format. Your size.", cx, cy + 134f * density + dy, taglinePaint)
         }
 
-        val trackIn = easeOutCubic(clamp01((elapsedMs - 210f) / 150f))
+        val trackIn = easeOutCubic(clamp01((elapsedMs - 170f) / 120f))
         if (trackIn > 0f) {
             val trackY = cy + 160f * density
             val trackW = 52f * density
@@ -285,7 +285,7 @@ class SplashOverlayView(context: Context) : View(context) {
 
             val sweepWidth = SWEEP_WIDTH_DP * density
             val sweepP = if (motion) {
-                val raw = (maxOf(0f, elapsedMs - 230f) / 1450f) % 1f
+                val raw = (maxOf(0f, elapsedMs - 190f) / 1450f) % 1f
                 easeInOutCubic(if (raw < 0.5f) raw * 2f else (1f - raw) * 2f)
             } else {
                 0.5f

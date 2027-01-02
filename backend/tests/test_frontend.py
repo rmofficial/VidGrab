@@ -130,8 +130,12 @@ def test_native_splash_waits_for_first_ui_frame():
     assert "window.VidGrabNative.notifyUiReady()" in helper
     init_body = _function_body(source, "init")
     assert "notifyNativeUiReady();" in init_body
+    assert "setTimeout(startDeferredStartup, 1400);" in init_body
     assert "setTimeout(startDeferredStartup, 40);" in init_body
     assert init_body.index("notifyNativeUiReady();") < init_body.index("startDeferredStartup")
+    events_body = _function_body(source, "bindEvents")
+    assert "window.VidGrabOnSplashHidden = function () {" in events_body
+    assert "startDeferredStartup();" in events_body
     deferred = _function_body(source, "startDeferredStartup")
     assert "checkHealth();" in deferred
     assert "loadSites();" in deferred
@@ -141,6 +145,24 @@ def test_native_splash_waits_for_first_ui_frame():
     assert "fun notifyUiReady()" in activity
     assert "setOnExitAnimationListener" in activity
     assert "SPLASH_MAX_WAIT_MS" in activity
+    assert "SPLASH_MIN_VISIBLE_MS = 300L" in activity
+    assert "SPLASH_REVEAL_MS = 190L" in activity
+    assert "SYSTEM_SPLASH_FADE_MS = 100L" in activity
+    assert "kickBackendAutoStartAfterSplash()" in activity
+    assert "if (coldStartUiReady) maybeAutoStartBackendOnResume()" in activity
+    assert "window.VidGrabOnSplashHidden && window.VidGrabOnSplashHidden();" in activity
+    create_body = activity[
+        activity.index("override fun onCreate(savedInstanceState: Bundle?)") : activity.index("// ------------------------------------------------------------ WebView setup")
+    ]
+    assert "WebView(this)" not in create_body
+    assert "loadUrl(" not in create_body
+    assert "scheduleWebViewInit(root)" in create_body
+    assert "private fun initializeWebView()" in activity
+    assert "OnPreDrawListener" in activity
+    assert "root.postOnAnimation(runnable)" in activity
+    assert "cancelScheduledWebViewInit()" in activity
+    application = (ANDROID_MAIN.parent / "VidGrabApplication.kt").read_text(encoding="utf-8")
+    assert "EmbeddedBackend.ensureStarted" not in application
     overlay = SPLASH_VIEW.read_text(encoding="utf-8")
     assert "fun beginIntro()" in overlay
     assert "ValueAnimator.areAnimatorsEnabled()" in overlay
