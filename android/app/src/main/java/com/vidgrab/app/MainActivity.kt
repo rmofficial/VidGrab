@@ -79,7 +79,6 @@ class MainActivity : Activity() {
     private var splashReadyRunnable: Runnable? = null
     private var splashTimeoutRunnable: Runnable? = null
     private var appDark = true
-    private var appBgHex = "#08070F"
     private var pageLoaded = false
     private var webViewPaused = false
     private var lastJsResumeAt = 0L
@@ -156,7 +155,6 @@ class MainActivity : Activity() {
         setContentView(root)
 
         appDark = dark
-        appBgHex = bgHex
         applySystemBars(dark, bgHex, persist = false)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(
@@ -229,7 +227,7 @@ class MainActivity : Activity() {
     private fun installSystemSplashExitAnimation() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         try {
-            window.splashScreen.setOnExitAnimationListener { splashView ->
+            splashScreen.setOnExitAnimationListener { splashView: android.window.SplashScreenView ->
                 if (splashRevealStarted) {
                     splashView.remove()
                 } else if (!ValueAnimator.areAnimatorsEnabled()) {
@@ -608,7 +606,6 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun applySystemBars(dark: Boolean, bgHex: String, persist: Boolean) {
         appDark = dark
-        appBgHex = bgHex
         val fallback = if (dark) Color.parseColor("#08070F") else Color.parseColor("#F5F3FB")
         val bg = parseColorOr(bgHex, fallback)
         window.setBackgroundDrawable(ColorDrawable(bg))
