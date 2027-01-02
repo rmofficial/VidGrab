@@ -388,32 +388,20 @@ h1, h2, h3, h4, p {
   animation: none;
 }
 
-/* v1.4.22: animate only the view container when the tab actually changes.
-   Without this, unhiding a view restarted fadeUp on the view and every card
-   inside it, making Home/Downloads/Settings switches flicker and repaint. */
+/* v1.4.23: short, non-clipping view fade/slide. Horizontal slides pushed the
+   full-width view past the screen edge and made Downloads look cut off; the
+   4px vertical move + opacity stays inside the viewport and finishes on
+   animationend instead of a fixed JS timer. Children no longer carry static
+   entrance animations, so unhiding a tab can never replay them card by card. */
 .view.is-tab-entering {
-  will-change: transform, opacity;
+  animation: viewOpen 0.2s cubic-bezier(0.22, 0.8, 0.3, 1) both;
 }
 
-.view.is-tab-entering.from-up {
-  animation: viewOpen 0.26s cubic-bezier(0.22, 0.8, 0.3, 1) both;
-}
-
-.view.is-tab-entering.from-right {
-  animation: viewEnterRight 0.24s cubic-bezier(0.22, 0.8, 0.3, 1) both;
-}
-
-.view.is-tab-entering.from-left {
-  animation: viewEnterLeft 0.24s cubic-bezier(0.22, 0.8, 0.3, 1) both;
-}
-
-.view.is-tab-entering .notice,
-.view.is-tab-entering .loading-card,
-.view.is-tab-entering .result,
-.view.is-tab-entering .dl-card,
-.view.is-tab-entering .empty-card,
-.view.is-tab-entering .status-box {
-  animation: none !important;
+/* Entrance animation for sections that JS reveals dynamically (error notice,
+   loading card, analysis result). The class is removed on animationend so it
+   cannot restart when a tab is shown again. */
+.enter-fade {
+  animation: fadeUp 0.22s cubic-bezier(0.22, 0.8, 0.3, 1) both;
 }
 
 .stack {
@@ -876,7 +864,6 @@ body.modal-open {
   border-radius: 18px;
   border: 1px solid var(--border);
   background: var(--surface-2);
-  animation: fadeUp 0.25s ease both;
   scroll-margin-top: 16px;
   scroll-margin-bottom: calc(var(--nav-space) + 16px);
 }
@@ -940,7 +927,6 @@ body.modal-open {
   gap: 14px;
   margin-top: 14px;
   padding: 18px 16px;
-  animation: fadeUp 0.25s ease both;
 }
 
 .loading-spinner {
@@ -969,7 +955,6 @@ body.modal-open {
 /* --------------------------------------------------------------- result */
 .result {
   margin-top: 18px;
-  animation: fadeUp 0.3s ease both;
 }
 
 .media-card {
@@ -1483,7 +1468,6 @@ body.modal-open {
   border: 1px solid var(--border);
   background: linear-gradient(180deg, var(--surface-hi), var(--surface));
   box-shadow: var(--shadow-card);
-  animation: fadeUp 0.25s ease both;
 }
 
 .dl-head {
@@ -1768,7 +1752,6 @@ body.modal-open {
   border-radius: 22px;
   border: 1px dashed var(--border-strong);
   background: linear-gradient(180deg, var(--surface-hi), var(--surface));
-  animation: fadeUp 0.25s ease both;
 }
 
 .empty-art {
@@ -1923,7 +1906,6 @@ body.modal-open {
   font-size: 12.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
-  animation: fadeUp 0.2s ease both;
 }
 
 .status-box .icon {
@@ -2344,22 +2326,12 @@ html[data-theme="light"] .segmented button.is-active {
 
 /* ------------------------------------------------------------- animations */
 @keyframes fadeUp {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes viewOpen {
   from { opacity: 0; transform: translate3d(0, 8px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
-@keyframes viewEnterRight {
-  from { opacity: 0; transform: translate3d(18px, 0, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@keyframes viewEnterLeft {
-  from { opacity: 0; transform: translate3d(-18px, 0, 0); }
+@keyframes viewOpen {
+  from { opacity: 0; transform: translate3d(0, 4px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
@@ -3546,7 +3518,9 @@ button,
 @media (prefers-reduced-motion: reduce) {
   body::after,
   .analyze-btn:not(.is-busy):not(:disabled),
-  .empty-orb {
+  .empty-orb,
+  .view.is-tab-entering,
+  .enter-fade {
     animation: none !important;
   }
 }
@@ -4647,8 +4621,4 @@ html.theme-switching *::after {
 .icon-btn:active,
 .text-btn:active {
   transform: scale(0.95);
-}
-
-.nav-btn.is-active .nav-icon-wrap {
-  transition: transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.15), opacity 0.16s ease;
 }

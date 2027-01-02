@@ -68,6 +68,34 @@
     return typeof document !== 'undefined' && document.visibilityState === 'hidden';
   }
 
+  // ---------------------------------------------------------------- animations
+  function prefersReducedMotion() {
+    try {
+      return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Play a one-shot entrance only when a section is revealed. The class is
+  // removed on animationend so switching tabs (display none -> block) never
+  // replays entrance animations on every child card.
+  function animateIn(el) {
+    if (!el || prefersReducedMotion()) return;
+    el.classList.remove('enter-fade');
+    // Restart cleanly if the element is revealed again before finishing.
+    void el.offsetWidth;
+    el.classList.add('enter-fade');
+    const cleanup = (event) => {
+      if (event && event.target !== el) return;
+      el.classList.remove('enter-fade');
+      el.removeEventListener('animationend', cleanup);
+      el.removeEventListener('animationcancel', cleanup);
+    };
+    el.addEventListener('animationend', cleanup);
+    el.addEventListener('animationcancel', cleanup);
+  }
+
   function numberOr(value, fallback) {
     const n = typeof value === 'number' ? value : parseFloat(value);
     return typeof n === 'number' && isFinite(n) ? n : fallback;
@@ -156,8 +184,8 @@
   // ------------------------------------------------------------- native bridge
   let appInfo = {
     name: 'VidGrab',
-    version: '1.4.22',
-    versionCode: 29,
+    version: '1.4.23',
+    versionCode: 30,
     defaultBackendUrl: FALLBACK_BACKEND,
     downloadsFolder: 'Downloads/VidGrab',
   };
@@ -1043,12 +1071,14 @@
   function hideAnalyzeError() {
     state.analysisError = null;
     els.analyzeError.hidden = true;
+    els.analyzeError.classList.remove('enter-fade');
   }
 
   function renderAnalyzeError() {
     const info = state.analysisError;
     if (!info) {
       els.analyzeError.hidden = true;
+      els.analyzeError.classList.remove('enter-fade');
       return;
     }
     els.analyzeErrorTitle.textContent = info.title || "Couldn't fetch formats";
@@ -1057,7 +1087,9 @@
     els.analyzeErrorAction.hidden = false;
     els.analyzeErrorAction.dataset.action = action;
     els.analyzeErrorActionText.textContent = info.actionLabel || 'Try again';
+    const wasHidden = els.analyzeError.hidden;
     els.analyzeError.hidden = false;
+    if (wasHidden) animateIn(els.analyzeError);
     // The error card sits below the hero and the fixed bottom nav, so bring it
     // into view when a fetch fails instead of leaving it off-screen.
     setTimeout(() => {
@@ -1167,7 +1199,10 @@
     els.analyzeBtn.disabled = !!busy;
     els.analyzeBtn.classList.toggle('is-busy', !!busy);
     els.analyzeBtnText.textContent = busy ? 'Fetching formats…' : 'Fetch formats';
+    const wasHidden = els.analyzeLoading.hidden;
     els.analyzeLoading.hidden = !busy;
+    if (busy && wasHidden) animateIn(els.analyzeLoading);
+    else if (!busy) els.analyzeLoading.classList.remove('enter-fade');
     if (busy) startLoadingTicker();
     else stopLoadingTicker();
   }
@@ -1570,11 +1605,13 @@
     const data = state.analysis;
     if (!data) {
       els.resultSection.hidden = true;
+      els.resultSection.classList.remove('enter-fade');
       return;
     }
     const groups = currentGroups();
     if (!groups.length) {
       els.resultSection.hidden = true;
+      els.resultSection.classList.remove('enter-fade');
       return;
     }
 
@@ -1644,7 +1681,9 @@
     renderQuickPicks();
     updateHealthDerivedUI();
 
+    const wasHidden = els.resultSection.hidden;
     els.resultSection.hidden = false;
+    if (wasHidden) animateIn(els.resultSection);
     tickExpiry();
   }
 
@@ -3544,15 +3583,32 @@
 
   function updateAboutInfo() {
     if (els.aboutVersion) {
-      const version = appInfo.version || '1.4.22';
+      const version = appInfo.version || '1.4.23';
       els.aboutVersion.textContent = 'Version ' + version + (native.available ? '' : ' · web preview');
     }
   }
 
   // ----------------------------------------------------------------- tab switch
   let tabEnterTimer = null;
+  let tabEnterView = null;
   let tabEnteredOnce = false;
-  const TAB_ORDER = { home: 0, downloads: 1, settings: 2 };
+
+  function endTabEnter() {
+    if (tabEnterTimer) {
+      clearTimeout(tabEnterTimer);
+      tabEnterTimer = null;
+    }
+    if (tabEnterView) {
+      tabEnterView.classList.remove('is-tab-entering');
+      tabEnterView.removeEventListener('animationend', onTabEnterEnd);
+      tabEnterView = null;
+    }
+  }
+
+  function onTabEnterEnd(event) {
+    if (!tabEnterView || event.target !== tabEnterView) return;
+    endTabEnter();
+  }
 
   function switchTab(tab) {
     if (['home', 'downloads', 'settings'].indexOf(tab) === -1) tab = 'home';
@@ -3566,14 +3622,7 @@
       downloads: els.viewDownloads,
       settings: els.viewSettings,
     };
-    if (tabEnterTimer) {
-      clearTimeout(tabEnterTimer);
-      tabEnterTimer = null;
-    }
-    [els.viewHome, els.viewDownloads, els.viewSettings].forEach((view) => {
-      if (!view) return;
-      view.classList.remove('is-tab-entering', 'from-up', 'from-left', 'from-right');
-    });
+    endTabEnter();
     els.viewHome.hidden = tab !== 'home';
     els.viewDownloads.hidden = tab !== 'downloads';
     els.viewSettings.hidden = tab !== 'settings';
@@ -3584,15 +3633,12 @@
       else btn.removeAttribute('aria-current');
     });
     const activeView = views[tab];
-    if (activeView && (first || changed)) {
-      const direction = first
-        ? 'from-up'
-        : (TAB_ORDER[tab] > TAB_ORDER[previous] ? 'from-right' : 'from-left');
-      activeView.classList.add('is-tab-entering', direction);
-      tabEnterTimer = setTimeout(() => {
-        activeView.classList.remove('is-tab-entering', direction);
-        tabEnterTimer = null;
-      }, 300);
+    if (activeView && (first || changed) && !prefersReducedMotion()) {
+      tabEnterView = activeView;
+      activeView.classList.add('is-tab-entering');
+      activeView.addEventListener('animationend', onTabEnterEnd);
+      // Fallback only in case animationend never fires.
+      tabEnterTimer = setTimeout(endTabEnter, 450);
     }
     try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) {}
   }

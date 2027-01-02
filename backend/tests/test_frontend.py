@@ -51,24 +51,66 @@ def test_notice_keeps_scroll_margins_clear_of_bottom_nav():
     assert "scroll-margin-bottom: calc(var(--nav-space) + 16px)" in rule
 
 
-def test_tab_switch_animates_only_changed_view_directionally():
+def test_tab_switch_animates_only_changed_view_without_timer_cut():
     source = APP_JS.read_text(encoding="utf-8")
     body = _function_body(source, "switchTab")
     assert "is-tab-entering" in body
-    assert "from-right" in body and "from-left" in body and "from-up" in body
     assert "const changed = previous !== tab;" in body
-    assert "if (activeView && (first || changed))" in body
+    assert "if (activeView && (first || changed) && !prefersReducedMotion())" in body
+    assert "addEventListener('animationend', onTabEnterEnd)" in body
+    assert "setTimeout(endTabEnter, 450)" in body
     assert "window.scrollTo({ top: 0, behavior: 'auto' })" in body
+    assert "from-right" not in body and "from-left" not in body
+    assert "TAB_ORDER" not in source
 
 
-def test_view_switch_suppresses_child_entrance_restarts():
+def test_view_switch_uses_non_clipping_fade_without_child_replays():
     css = STYLES.read_text(encoding="utf-8")
     assert re.search(r"\.view\s*\{\s*animation:\s*none;\s*\}", css)
-    for name in ("viewOpen", "viewEnterRight", "viewEnterLeft"):
-        assert f"@keyframes {name}" in css
-        assert f"animation: {name}" in css
-    assert ".view.is-tab-entering .result," in css
-    assert "animation: none !important;" in css
+    assert "@keyframes viewOpen" in css
+    assert "animation: viewOpen" in css
+    assert "from-right" not in css and "from-left" not in css
+    assert "translate3d(18px" not in css and "translate3d(-18px" not in css
+    view_keyframes = css[css.index("@keyframes viewOpen"): css.index("@keyframes fadeIn")]
+    assert "translate3d(0, 4px, 0)" in view_keyframes
+    assert "translate3d(0, 0, 0)" in view_keyframes
+    assert "translate3d(0, 6px, 0)" not in css
+    assert "is-tab-entering .result" not in css
+    # Children inside tab views must not carry static entrance animations;
+    # otherwise they replay whenever display:none is toggled on tab switch.
+    for selector in (".notice", ".loading-card", ".result", ".dl-card", ".empty-card", ".status-box"):
+        rules = re.findall(r"\n" + re.escape(selector) + r"\s*\{([^}]*)\}", css)
+        assert rules, f"missing {selector} rule"
+        assert all("animation:" not in rule for rule in rules), f"{selector} still animates statically"
+    assert re.search(r"\.enter-fade\s*\{[^}]*animation: fadeUp", css, re.S)
+    assert "@keyframes fadeUp" in css
     assert ".option-row:active" in css
     assert "opacity: 0.78;" in css
     assert ".radio .icon" in css and "transform: scale(0.55)" in css
+
+
+def test_dynamic_reveals_animate_once_and_clean_up():
+    source = APP_JS.read_text(encoding="utf-8")
+    helper = _function_body(source, "animateIn")
+    assert "classList.remove('enter-fade')" in helper
+    assert "classList.add('enter-fade')" in helper
+    assert "addEventListener('animationend', cleanup)" in helper
+    assert "addEventListener('animationcancel', cleanup)" in helper
+    assert "event.target !== el" in helper
+    assert "prefersReducedMotion()" in helper
+    for name in ("renderAnalyzeError", "setAnalyzing", "renderResult"):
+        assert f"animateIn(els." in _function_body(source, name)
+
+
+def test_reduced_motion_skips_view_and_custom_entrances():
+    css = STYLES.read_text(encoding="utf-8")
+    blocks = re.findall(r"@media \(prefers-reduced-motion: reduce\) \{(.*?)\n\}", css, re.S)
+    assert any(
+        ".view.is-tab-entering" in block
+        and ".enter-fade" in block
+        and "animation: none !important;" in block
+        for block in blocks
+    ), "missing reduced-motion rule for view/child entrances"
+    source = APP_JS.read_text(encoding="utf-8")
+    helper = _function_body(source, "prefersReducedMotion")
+    assert "prefers-reduced-motion: reduce" in helper
