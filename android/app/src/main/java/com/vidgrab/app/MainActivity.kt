@@ -1,6 +1,7 @@
 package com.vidgrab.app
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.DownloadManager
@@ -20,11 +21,13 @@ import android.os.Bundle
 import android.os.CountDownTimer
 import android.os.Environment
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -68,6 +71,15 @@ class MainActivity : Activity() {
     private var webView: WebView? = null
     private var rootView: FrameLayout? = null
     private var assetLoader: WebViewAssetLoader? = null
+    private var splashOverlay: SplashOverlayView? = null
+    private var splashIntroStarted = false
+    private var splashRevealStarted = false
+    private var splashUiReady = false
+    private var splashIntroStartedAt = 0L
+    private var splashReadyRunnable: Runnable? = null
+    private var splashTimeoutRunnable: Runnable? = null
+    private var appDark = true
+    private var appBgHex = "#08070F"
     private var pageLoaded = false
     private var webViewPaused = false
     private var lastJsResumeAt = 0L
@@ -119,23 +131,45 @@ class MainActivity : Activity() {
 
         val root = FrameLayout(this)
         root.setBackgroundColor(initialBg)
+        // The web content stays inside the system-bar/IME padding, while the
+        // splash overlay is a sibling that draws edge-to-edge behind the
+        // transparent status and navigation bars.
+        val content = FrameLayout(this)
         val web = WebView(this)
         web.setBackgroundColor(initialBg)
-        root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        content.addView(
+            web,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        root.addView(
+            content,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        val splash = SplashOverlayView(this)
+        root.addView(
+            splash,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
         rootView = root
         webView = web
+        splashOverlay = splash
         setContentView(root)
 
+        appDark = dark
+        appBgHex = bgHex
         applySystemBars(dark, bgHex, persist = false)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            content.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
             insets
         }
         ViewCompat.requestApplyInsets(root)
+
+        scheduleSplashIntroFallback()
+        scheduleSplashRevealTimeout()
 
         // Kick off the embedded backend before the WebView finishes loading
         // so Python/uvicorn warm up in parallel with the UI becoming visible.
@@ -162,6 +196,128 @@ class MainActivity : Activity() {
         handleShareIntent(intent)
     }
 
+    // -------------------------------------------------------------- splash handoff
+    private fun scheduleSplashIntroFallback() {
+        val root = rootView ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            installSystemSplashExitAnimation()
+            // Safety net when a launcher/system build does not deliver the
+            // exit callback (or no system splash was shown).
+            root.postDelayed({ startSplashIntro() }, SPLASH_EXIT_FALLBACK_MS)
+        } else {
+            root.postDelayed({ startSplashIntro() }, 70L)
+        }
+    }
+
+    private fun scheduleSplashRevealTimeout() {
+        val root = rootView ?: return
+        val timeout = Runnable {
+            splashTimeoutRunnable = null
+            if (splashOverlay != null && !splashRevealStarted) {
+                // Never trap the user behind the splash if the web layer fails
+                // to report readiness.
+                if (!splashIntroStarted) startSplashIntro()
+                splashUiReady = true
+                revealSplash()
+            }
+        }
+        splashTimeoutRunnable = timeout
+        root.postDelayed(timeout, SPLASH_MAX_WAIT_MS)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private fun installSystemSplashExitAnimation() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        try {
+            window.splashScreen.setOnExitAnimationListener { splashView ->
+                if (splashRevealStarted) {
+                    splashView.remove()
+                } else if (!ValueAnimator.areAnimatorsEnabled()) {
+                    splashView.remove()
+                    startSplashIntro()
+                } else {
+                    splashView.animate()
+                        .alpha(0f)
+                        .setDuration(SYSTEM_SPLASH_FADE_MS)
+                        .setInterpolator(DecelerateInterpolator(1.6f))
+                        .withEndAction {
+                            splashView.remove()
+                            startSplashIntro()
+                        }
+                        .start()
+                }
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "Could not attach splash exit animation: ${err.message}")
+        }
+    }
+
+    private fun startSplashIntro() {
+        if (splashIntroStarted || splashRevealStarted) return
+        splashIntroStarted = true
+        splashIntroStartedAt = SystemClock.uptimeMillis()
+        splashOverlay?.beginIntro()
+        maybeRevealSplash()
+    }
+
+    private fun maybeRevealSplash() {
+        if (splashRevealStarted || !splashUiReady || !splashIntroStarted) return
+        val elapsed = SystemClock.uptimeMillis() - splashIntroStartedAt
+        val remaining = SPLASH_MIN_VISIBLE_MS - elapsed
+        if (remaining > 0L) {
+            if (splashReadyRunnable == null) {
+                val runnable = Runnable {
+                    splashReadyRunnable = null
+                    maybeRevealSplash()
+                }
+                splashReadyRunnable = runnable
+                rootView?.postDelayed(runnable, remaining)
+            }
+            return
+        }
+        revealSplash()
+    }
+
+    private fun onWebUiReady() {
+        if (splashOverlay == null || splashRevealStarted) return
+        splashUiReady = true
+        maybeRevealSplash()
+    }
+
+    private fun revealSplash() {
+        val overlay = splashOverlay ?: return
+        if (splashRevealStarted) return
+        splashRevealStarted = true
+        clearSplashCallbacks()
+        // Switch status/navigation icons back to the app's stored theme before
+        // the dark splash fades away to the (possibly light) web UI.
+        applySystemBarIconAppearance(appDark)
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            rootView?.removeView(overlay)
+            if (splashOverlay === overlay) splashOverlay = null
+            return
+        }
+        overlay.animate()
+            .alpha(0f)
+            .scaleX(1.035f)
+            .scaleY(1.035f)
+            .setDuration(SPLASH_REVEAL_MS)
+            .setInterpolator(DecelerateInterpolator(1.6f))
+            .withEndAction {
+                rootView?.removeView(overlay)
+                if (splashOverlay === overlay) splashOverlay = null
+            }
+            .start()
+    }
+
+    private fun clearSplashCallbacks() {
+        val root = rootView ?: return
+        splashReadyRunnable?.let { root.removeCallbacks(it) }
+        splashReadyRunnable = null
+        splashTimeoutRunnable?.let { root.removeCallbacks(it) }
+        splashTimeoutRunnable = null
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -171,6 +327,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         resumeWebView()
+        splashOverlay?.resumeTicker()
         DownloadService.restoreIfNeeded(this)
     }
 
@@ -196,6 +353,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         pauseWebView()
+        splashOverlay?.pauseTicker()
         super.onStop()
     }
 
@@ -249,6 +407,9 @@ class MainActivity : Activity() {
             }
             serviceReceiverRegistered = false
         }
+        clearSplashCallbacks()
+        splashOverlay?.pauseTicker()
+        splashOverlay = null
         webView?.let { web ->
             web.removeJavascriptInterface("VidGrabNative")
             web.stopLoading()
@@ -446,6 +607,8 @@ class MainActivity : Activity() {
     // -------------------------------------------------------------- system bars
     @Suppress("DEPRECATION")
     private fun applySystemBars(dark: Boolean, bgHex: String, persist: Boolean) {
+        appDark = dark
+        appBgHex = bgHex
         val fallback = if (dark) Color.parseColor("#08070F") else Color.parseColor("#F5F3FB")
         val bg = parseColorOr(bgHex, fallback)
         window.setBackgroundDrawable(ColorDrawable(bg))
@@ -456,12 +619,20 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.isAppearanceLightStatusBars = !dark
-        controller.isAppearanceLightNavigationBars = !dark
+        // Keep white system-bar icons while the dark branded splash is on top;
+        // the web layer may call setSystemBars() for a light theme before the
+        // splash has finished fading out.
+        val iconsDark = if (splashOverlay != null && !splashRevealStarted) true else dark
+        applySystemBarIconAppearance(iconsDark)
         if (persist) {
             prefs.edit().putBoolean(KEY_LAST_DARK, dark).putString(KEY_LAST_BG, bgHex).apply()
         }
+    }
+
+    private fun applySystemBarIconAppearance(dark: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
     }
 
     private fun parseColorOr(hex: String, fallback: Int): Int {
@@ -1312,6 +1483,12 @@ class MainActivity : Activity() {
                 .toString()
         }
 
+        /** Called by app.js after the first Home frame has been painted. */
+        @JavascriptInterface
+        fun notifyUiReady() {
+            runOnUiThread { onWebUiReady() }
+        }
+
         @JavascriptInterface
         fun setBackendUrl(url: String?): Boolean {
             val value = url?.trim().orEmpty()
@@ -1680,5 +1857,10 @@ class MainActivity : Activity() {
         private const val KEY_PENDING_SAVE = "pending_save"
         private const val KEY_NOTIF_ASKED = "notif_asked"
         private const val KEY_BACKEND_URL = "backend_url"
+        private const val SYSTEM_SPLASH_FADE_MS = 150L
+        private const val SPLASH_EXIT_FALLBACK_MS = 450L
+        private const val SPLASH_MIN_VISIBLE_MS = 620L
+        private const val SPLASH_MAX_WAIT_MS = 2800L
+        private const val SPLASH_REVEAL_MS = 360L
     }
 }

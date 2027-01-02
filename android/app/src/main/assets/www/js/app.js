@@ -184,8 +184,8 @@
   // ------------------------------------------------------------- native bridge
   let appInfo = {
     name: 'VidGrab',
-    version: '1.4.24',
-    versionCode: 31,
+    version: '1.4.25',
+    versionCode: 32,
     defaultBackendUrl: FALLBACK_BACKEND,
     downloadsFolder: 'Downloads/VidGrab',
   };
@@ -214,6 +214,23 @@
       typeof window.VidGrabNative === 'object' &&
       typeof window.VidGrabNative[name] === 'function'
     );
+  }
+
+  // Tell the native splash overlay that the first Home frame has been painted
+  // so it can fade out smoothly instead of cutting the intro animation short.
+  function notifyNativeUiReady() {
+    if (!nativeCan('notifyUiReady')) return;
+    const send = () => {
+      if (!nativeCan('notifyUiReady')) return;
+      try {
+        window.VidGrabNative.notifyUiReady();
+      } catch (_) {}
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => window.requestAnimationFrame(send));
+    } else {
+      setTimeout(send, 80);
+    }
   }
 
   function readAppInfo() {
@@ -3583,7 +3600,7 @@
 
   function updateAboutInfo() {
     if (els.aboutVersion) {
-      const version = appInfo.version || '1.4.24';
+      const version = appInfo.version || '1.4.25';
       els.aboutVersion.textContent = 'Version ' + version + (native.available ? '' : ' · web preview');
     }
   }
@@ -4100,6 +4117,8 @@
     if (!store.get(STORAGE.onboarded, false)) {
       setTimeout(showWelcome, 420);
     }
+
+    notifyNativeUiReady();
   }
 
   if (document.readyState === 'loading') {

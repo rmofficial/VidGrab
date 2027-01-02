@@ -7,6 +7,9 @@ import re
 ROOT = Path(__file__).resolve().parents[2]
 APP_JS = ROOT / "android" / "app" / "src" / "main" / "assets" / "www" / "js" / "app.js"
 STYLES = ROOT / "android" / "app" / "src" / "main" / "assets" / "www" / "css" / "styles.css"
+ANDROID_MAIN = ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "vidgrab" / "app" / "MainActivity.kt"
+SPLASH_VIEW = ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "vidgrab" / "app" / "SplashOverlayView.kt"
+ANDROID_RES = ROOT / "android" / "app" / "src" / "main" / "res"
 
 
 def _function_body(source: str, name: str) -> str:
@@ -118,3 +121,35 @@ def test_reduced_motion_skips_view_and_custom_entrances():
     source = APP_JS.read_text(encoding="utf-8")
     helper = _function_body(source, "prefersReducedMotion")
     assert "prefers-reduced-motion: reduce" in helper
+
+
+def test_native_splash_waits_for_first_ui_frame():
+    source = APP_JS.read_text(encoding="utf-8")
+    helper = _function_body(source, "notifyNativeUiReady")
+    assert "window.requestAnimationFrame(() => window.requestAnimationFrame(send))" in helper
+    assert "window.VidGrabNative.notifyUiReady()" in helper
+    init_body = _function_body(source, "init")
+    assert "notifyNativeUiReady();" in init_body
+    activity = ANDROID_MAIN.read_text(encoding="utf-8")
+    assert "fun notifyUiReady()" in activity
+    assert "setOnExitAnimationListener" in activity
+    assert "SPLASH_MAX_WAIT_MS" in activity
+    overlay = SPLASH_VIEW.read_text(encoding="utf-8")
+    assert "fun beginIntro()" in overlay
+    assert "ValueAnimator.areAnimatorsEnabled()" in overlay
+
+
+def test_native_splash_matches_system_splash():
+    colors = (ANDROID_RES / "values" / "colors.xml").read_text(encoding="utf-8")
+    assert '<color name="splash_background">#08070F</color>' in colors
+    themes = (ANDROID_RES / "values" / "themes.xml").read_text(encoding="utf-8")
+    assert "@drawable/splash_window_background" in themes
+    v31_themes = (ANDROID_RES / "values-v31" / "themes.xml").read_text(encoding="utf-8")
+    assert "@color/splash_background" in v31_themes
+    assert "@drawable/ic_splash_logo" in v31_themes
+    window_bg = (ANDROID_RES / "drawable" / "splash_window_background.xml").read_text(encoding="utf-8")
+    assert "@color/splash_background" in window_bg
+    assert "@drawable/ic_splash_logo" in window_bg
+    overlay = SPLASH_VIEW.read_text(encoding="utf-8")
+    assert 'SPLASH_BACKGROUND = "#08070F"' in overlay
+    assert "drawBitmap(logo" in overlay
