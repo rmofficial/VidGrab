@@ -582,8 +582,8 @@ VidGrab 1.4.22 is published as two signed APKs. Pick the one matching your phone
 | Property | 64-bit APK | 32-bit APK |
 |---|---|---|
 | File | `VidGrab-1.4.22-arm64-v8a.apk` | `VidGrab-1.4.22-armeabi-v7a.apk` |
-| Size | **60,777,663 bytes** (~58.0 MiB) | **54,116,039 bytes** (~51.6 MiB) |
-| SHA-256 | `c97c352d62b09c5c7dcdd008233744d4f4c436199cba7ea438a73a13cf8f47e4` | `ee9fade520bff752f85caaf750c5516032ec65c2367beb7f00c713ee2652550d` |
+| Size | **60,779,072 bytes** (~58.0 MiB) | **54,116,012 bytes** (~51.6 MiB) |
+| SHA-256 | `ad50b1b45abe19f948f119219a38fed51442c02955c6ac9362ad240127434a16` | `26d13e11b5eb9ceebc05be6bc2d72fb7101aa58c1b8d8faf90ddfc2b0d57d4d0` |
 | ABI | `arm64-v8a` | `armeabi-v7a` |
 | Package | `com.vidgrab.app` | `com.vidgrab.app` |
 | Version | `1.4.22` (`versionCode 29`) | `1.4.22` (`versionCode 29`) |
@@ -597,10 +597,10 @@ Download the APKs from the [v1.4.22 GitHub Release](https://github.com/rmofficia
 
 ```bash
 sha256sum VidGrab-1.4.22-arm64-v8a.apk
-# Expected: c97c352d62b09c5c7dcdd008233744d4f4c436199cba7ea438a73a13cf8f47e4
+# Expected: ad50b1b45abe19f948f119219a38fed51442c02955c6ac9362ad240127434a16
 
 sha256sum VidGrab-1.4.22-armeabi-v7a.apk
-# Expected: ee9fade520bff752f85caaf750c5516032ec65c2367beb7f00c713ee2652550d
+# Expected: 26d13e11b5eb9ceebc05be6bc2d72fb7101aa58c1b8d8faf90ddfc2b0d57d4d0
 ```
 
 An `.idsig` file from a build is not required for installation and can be ignored or deleted.
@@ -826,14 +826,14 @@ Test/dev dependencies are in `backend/requirements-dev.txt`.
 
 ### 11.3 Release verification (v1.4.22)
 
-- Release build: GitHub Actions `release-build.yml` run `52903218393` → **success** (commit `3de4732`).
+- Release build: GitHub Actions `release-build.yml` run `53236730199` → **success** (commit `cfcd6f8`).
 - `apksigner verify`: signed with certificate SHA-256 `56bfd7d716f10a1f16ca08f85bb2d3be7d21847127bc8d33a83e059ca44d395e` (v2 + v3 schemes enabled).
-- Built two signed APKs: `VidGrab-1.4.22-arm64-v8a.apk` (60,777,663 bytes, SHA-256 `c97c352d62b09c5c7dcdd008233744d4f4c436199cba7ea438a73a13cf8f47e4`) and `VidGrab-1.4.22-armeabi-v7a.apk` (54,116,039 bytes, SHA-256 `ee9fade520bff752f85caaf750c5516032ec65c2367beb7f00c713ee2652550d`); `VidGrab-1.4.22-release.apk` aliases the 64-bit build.
+- Built two signed APKs: `VidGrab-1.4.22-arm64-v8a.apk` (60,779,072 bytes, SHA-256 `ad50b1b45abe19f948f119219a38fed51442c02955c6ac9362ad240127434a16`) and `VidGrab-1.4.22-armeabi-v7a.apk` (54,116,012 bytes, SHA-256 `26d13e11b5eb9ceebc05be6bc2d72fb7101aa58c1b8d8faf90ddfc2b0d57d4d0`); `VidGrab-1.4.22-release.apk` aliases the 64-bit build.
 - Package metadata for both: `versionCode 29`, `versionName 1.4.22`, `com.vidgrab.app`, minSdk 26, targetSdk 36; ABI `arm64-v8a` / `armeabi-v7a`.
-- Workflow and local APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.22`, versionCode 29, and the bundled frontend/backend contain the YouTube Premium HLS (`skip=["dash","translated_subs"]`, `premium`, `_clen_from_url`) and completeness (`skip_unavailable_fragments=False`, duration validation) changes plus the v1.4.20 theme-switch rule (`transition: none !important` with no `animation: none`).
-- Backend tests: **299 passed**. Frontend JS syntax, HTML duplicate-ID/nested-button, CSS brace/backdrop/theme-rule checks passed.
-- Live YouTube Premium verification (`https://www.youtube.com/watch?v=5w85_aCzf0o`): catalog shows MP4 `1080p Premium` (`616+140`, VP9 + AAC, `~124 MB`, Recommended + Best quality) and `1080p` (`137+140`, H.264 + AAC, 106 MB); merged source is 130,162,452 bytes, VP9 Profile 0 1920×1080 25 fps + AAC LC stereo, 335.389 s; final delivered H.264 Constrained Baseline 1920×1080 25 fps + AAC LC stereo MP4 is 331,873,200 bytes, 335.389 s, with `ftyp`/`moov` faststart.
-- Previous v1.4.20 release was verified in run `52893549526` (commit `e7a9102`); v1.4.19 in run `52888943059` (commit `9018bf9`); v1.4.18 in run `52496178596` (commit `378869d`).
+- Workflow and local APK inspection confirmed each APK contains only its own `lib/<abi>/` native libraries (Chaquopy Python 3.11 runtime + FFmpeg 7.1.1 payload + QuickJS-ng 0.19.0 `libqjs.so`/`libqjs-bin.so`), backend version `1.4.22`, versionCode 29, and the bundled frontend/backend contain the v1.4.22 changes (`is-tab-entering`, `viewEnterRight`/`viewEnterLeft`, error-card `scrollIntoView`, no previous-preview restore, `.option-row:active` feedback) plus the v1.4.21 YouTube Premium HLS and completeness changes, the v1.4.20 theme-switch rule, and the v1.4.12 compositor-friendly transition rules.
+- Backend tests: **304 passed** (including 5 static frontend regression tests). Frontend JS syntax, HTML duplicate-ID/nested-button, CSS brace/backdrop/theme-rule checks passed.
+- Retained v1.4.21 live verification: YouTube Premium catalog `1080p Premium` (`616+140`, ~124 MB) and standard `1080p` (`137+140`, 106 MB); merged source 130,162,452 bytes, VP9 + AAC, 335.389 s; delivered universal H.264/AAC MP4 with faststart.
+- Previous v1.4.21 release was verified in run `52903218393` (commit `3de4732`); v1.4.20 in run `52893549526` (commit `e7a9102`); v1.4.19 in run `52888943059` (commit `9018bf9`); v1.4.18 in run `52496178596` (commit `378869d`).
 
 ### 11.4 Not verified in the build environment
 
@@ -927,13 +927,13 @@ The software is provided "as is", without warranty of any kind, express or impli
 - **Fetch-error visibility and stale-preview fix:**
   - When `POST /api/v1/analyze` failed, the analyzer restored the previous successful preview (`state.analysis`) in case the request failed, so the error card for the new URL could sit above the old video's thumbnail, title and Download buttons. The restore path is removed; a failed fetch leaves no analysis, hides the result section, and shows only the error card with its **Try again** action.
   - `renderAnalyzeError()` now scrolls the visible error card into view (`scrollIntoView({behavior: 'smooth', block: 'center'})` after layout); `.notice` gained `scroll-margin-top: 16px` and `scroll-margin-bottom: calc(var(--nav-space) + 16px)` so the card is not hidden behind the fixed bottom navigation or clipped at the top.
-  - Verified on-device: fetching an unsupported URL and a private Instagram URL both show the error card in view with no previous preview underneath; **Try again** re-runs the fetch.
+
 - **Smooth opening, tab switching and tap feedback:**
   - `.view` no longer runs `fadeUp` on every unhide. `switchTab()` adds `is-tab-entering` with `from-up` on first open and `from-right`/`from-left` based on tab order (Home 0, Downloads 1, Settings 2), then removes it after 300 ms; switching to the same tab does not animate. Only the incoming view animates using `translate3d` + `opacity` (`viewOpen`/`viewEnterRight`/`viewEnterLeft`, ~0.24–0.26 s), while `.result`, `.dl-card`, `.empty-card`, `.notice`, `.loading-card` and `.status-box` have their entrance animations suppressed for that switch so cards do not replay independently.
   - Option rows now give immediate press feedback (`scale(0.988)` on `.option-row:active`, opacity on the inner `.option`) instead of cancelling the active transform, and the radio check icon fades/scales in. Nav, segmented, switch, filter-chip, chip-btn, icon-btn and text-btn controls get a consistent 0.11 s active response; gradients/shadows stay un-transitioned as in v1.4.12.
   - Added static frontend regression tests for the failed-fetch flow, error-card scroll margins, directional tab classes, child-animation suppression and tap rules.
 - **Retained:** everything from v1.4.21 (YouTube 1080p Premium HLS quality fix, fatal fragment failures, prepared-output validation), v1.4.20 (theme-switch animation fix), v1.4.19 and v1.4.18.
-- **Tests:** 304 backend tests passed; JS syntax, HTML duplicate-ID/nested-button, CSS brace/backdrop/theme checks passed; on-device animation, fetch-error and stale-preview checks passed; CI release build succeeded; APK contents verified.
+- **Tests:** 304 backend tests passed; JS syntax, HTML duplicate-ID/nested-button, CSS brace/backdrop/theme checks passed; CI release build succeeded; APK contents verified.
 
 ### v1.4.21 — `versionCode 28`
 - **YouTube 1080p Premium HLS quality fix:**
