@@ -136,10 +136,23 @@ class MainActivity : Activity() {
         val content = FrameLayout(this)
         val web = WebView(this)
         web.setBackgroundColor(initialBg)
+        rootView = root
+        webView = web
         content.addView(
             web,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
+
+        // Start the WebView navigation as early as possible; creating the
+        // splash overlay and attaching the window then overlaps with Chromium
+        // loading the page instead of delaying loadUrl().
+        assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+        configureWebView(web)
+        web.addJavascriptInterface(VidGrabBridge(), "VidGrabNative")
+        web.loadUrl(ASSETS_URL)
+
         root.addView(
             content,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
@@ -149,8 +162,6 @@ class MainActivity : Activity() {
             splash,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
-        rootView = root
-        webView = web
         splashOverlay = splash
         setContentView(root)
 
@@ -173,18 +184,8 @@ class MainActivity : Activity() {
         // so Python/uvicorn warm up in parallel with the UI becoming visible.
         maybeAutoStartBackendOnResume()
 
-        assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
-
         loadTrackedDownloads()
-        configureWebView(web)
-
-        web.addJavascriptInterface(VidGrabBridge(), "VidGrabNative")
-        web.loadUrl(ASSETS_URL)
-
         registerDownloadReceiver()
-        DownloadService.restoreIfNeeded(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerBackCallback()
@@ -230,19 +231,18 @@ class MainActivity : Activity() {
             splashScreen.setOnExitAnimationListener { splashView: android.window.SplashScreenView ->
                 if (splashRevealStarted) {
                     splashView.remove()
-                } else if (!ValueAnimator.areAnimatorsEnabled()) {
-                    splashView.remove()
-                    startSplashIntro()
                 } else {
-                    splashView.animate()
-                        .alpha(0f)
-                        .setDuration(SYSTEM_SPLASH_FADE_MS)
-                        .setInterpolator(DecelerateInterpolator(1.6f))
-                        .withEndAction {
-                            splashView.remove()
-                            startSplashIntro()
-                        }
-                        .start()
+                    startSplashIntro()
+                    if (!ValueAnimator.areAnimatorsEnabled()) {
+                        splashView.remove()
+                    } else {
+                        splashView.animate()
+                            .alpha(0f)
+                            .setDuration(SYSTEM_SPLASH_FADE_MS)
+                            .setInterpolator(DecelerateInterpolator(1.8f))
+                            .withEndAction { splashView.remove() }
+                            .start()
+                    }
                 }
             }
         } catch (err: Exception) {
@@ -297,8 +297,8 @@ class MainActivity : Activity() {
         }
         overlay.animate()
             .alpha(0f)
-            .scaleX(1.035f)
-            .scaleY(1.035f)
+            .scaleX(1.03f)
+            .scaleY(1.03f)
             .setDuration(SPLASH_REVEAL_MS)
             .setInterpolator(DecelerateInterpolator(1.6f))
             .withEndAction {
@@ -326,7 +326,6 @@ class MainActivity : Activity() {
         super.onStart()
         resumeWebView()
         splashOverlay?.resumeTicker()
-        DownloadService.restoreIfNeeded(this)
     }
 
     override fun onResume() {
@@ -339,6 +338,16 @@ class MainActivity : Activity() {
         // Opening (or returning to) VidGrab automatically brings up the
         // built-in backend when the configured Server URL points at this phone.
         maybeAutoStartBackendOnResume()
+        restoreServiceIfNeededAsync()
+    }
+
+    private fun restoreServiceIfNeededAsync() {
+        Thread({
+            try {
+                DownloadService.restoreIfNeeded(applicationContext)
+            } catch (_: Exception) {
+            }
+        }, "vidgrab-restore").start()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -1854,10 +1863,10 @@ class MainActivity : Activity() {
         private const val KEY_PENDING_SAVE = "pending_save"
         private const val KEY_NOTIF_ASKED = "notif_asked"
         private const val KEY_BACKEND_URL = "backend_url"
-        private const val SYSTEM_SPLASH_FADE_MS = 150L
-        private const val SPLASH_EXIT_FALLBACK_MS = 450L
-        private const val SPLASH_MIN_VISIBLE_MS = 620L
-        private const val SPLASH_MAX_WAIT_MS = 2800L
-        private const val SPLASH_REVEAL_MS = 360L
+        private const val SYSTEM_SPLASH_FADE_MS = 110L
+        private const val SPLASH_EXIT_FALLBACK_MS = 320L
+        private const val SPLASH_MIN_VISIBLE_MS = 400L
+        private const val SPLASH_MAX_WAIT_MS = 2400L
+        private const val SPLASH_REVEAL_MS = 220L
     }
 }

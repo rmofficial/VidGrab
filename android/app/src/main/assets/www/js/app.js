@@ -184,8 +184,8 @@
   // ------------------------------------------------------------- native bridge
   let appInfo = {
     name: 'VidGrab',
-    version: '1.4.25',
-    versionCode: 32,
+    version: '1.4.26',
+    versionCode: 33,
     defaultBackendUrl: FALLBACK_BACKEND,
     downloadsFolder: 'Downloads/VidGrab',
   };
@@ -3600,7 +3600,7 @@
 
   function updateAboutInfo() {
     if (els.aboutVersion) {
-      const version = appInfo.version || '1.4.25';
+      const version = appInfo.version || '1.4.26';
       els.aboutVersion.textContent = 'Version ' + version + (native.available ? '' : ' · web preview');
     }
   }
@@ -4085,6 +4085,8 @@
   }
 
   // ---------------------------------------------------------------------- init
+  let initDeferredStarted = false;
+
   function init() {
     cacheElements();
     readAppInfo();
@@ -4103,6 +4105,16 @@
     updateHealthDerivedUI();
     switchTab('home');
 
+    // Let the first Home frame paint and hand off from the native splash
+    // before starting network probes and background job reconciliation.
+    notifyNativeUiReady();
+    setTimeout(startDeferredStartup, 40);
+  }
+
+  function startDeferredStartup() {
+    if (initDeferredStarted) return;
+    initDeferredStarted = true;
+
     checkHealth();
     syncAutoStartStatusFromNative();
     loadSites();
@@ -4117,8 +4129,6 @@
     if (!store.get(STORAGE.onboarded, false)) {
       setTimeout(showWelcome, 420);
     }
-
-    notifyNativeUiReady();
   }
 
   if (document.readyState === 'loading') {

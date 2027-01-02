@@ -130,6 +130,13 @@ def test_native_splash_waits_for_first_ui_frame():
     assert "window.VidGrabNative.notifyUiReady()" in helper
     init_body = _function_body(source, "init")
     assert "notifyNativeUiReady();" in init_body
+    assert "setTimeout(startDeferredStartup, 40);" in init_body
+    assert init_body.index("notifyNativeUiReady();") < init_body.index("startDeferredStartup")
+    deferred = _function_body(source, "startDeferredStartup")
+    assert "checkHealth();" in deferred
+    assert "loadSites();" in deferred
+    assert "checkHealth();" not in init_body
+    assert "loadSites();" not in init_body
     activity = ANDROID_MAIN.read_text(encoding="utf-8")
     assert "fun notifyUiReady()" in activity
     assert "setOnExitAnimationListener" in activity
